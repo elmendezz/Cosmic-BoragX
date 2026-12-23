@@ -24,7 +24,7 @@ msg() {
             deps_start)      printf '%s\n' "[*] Instalando dependencias de apt..." ;;
             async_dl)        printf '%s\n' "[*] Descargando mtkclient, DA_BORAG.bin y patch-proinfo.py de forma asíncrona..." ;;
             dl_wait)         printf '%s\n' "[*] Esperando a que terminen las descargas en segundo plano..." ;;
-            dl_fail)         printf '%s\n' "[ERROR] Falló una o más descargas asíncronas." ;;
+            dl_fail)         printf '%s\n' "[ERROR] Falló una o más descargas asíncronas (mtk=%s, da=%s, patch=%s)." ;;
             plug_brom_now)   printf '%s\n' "[!] Conecta el teléfono APAGADO AHORA (sin botones, BROM activo)..." ;;
             step_backup)     printf '%s\n' "[1/4] Respaldando particiones críticas (proinfo, boot_a/b, vbmeta, seccfg, preloader)..." ;;
             mtk_fail)        printf '%s\n' "[ERROR] mtk.py falló (código %s). Revisa conexión USB / BROM." ;;
@@ -49,7 +49,7 @@ msg() {
             deps_start)      printf '%s\n' "[*] Installing apt dependencies..." ;;
             async_dl)        printf '%s\n' "[*] Downloading mtkclient, DA_BORAG.bin, and patch-proinfo.py asynchronously..." ;;
             dl_wait)         printf '%s\n' "[*] Waiting for background downloads to finish..." ;;
-            dl_fail)         printf '%s\n' "[ERROR] One or more asynchronous downloads failed." ;;
+            dl_fail)         printf '%s\n' "[ERROR] One or more asynchronous downloads failed (mtk=%s, da=%s, patch=%s)." ;;
             plug_brom_now)   printf '%s\n' "[!] Plug in the POWERED-OFF phone NOW (no buttons, BROM is running)..." ;;
             step_backup)     printf '%s\n' "[1/4] Backing up critical partitions (proinfo, boot_a/b, vbmeta, seccfg, preloader)..." ;;
             mtk_fail)        printf '%s\n' "[ERROR] mtk.py failed (exit code %s). Check USB / BROM connection." ;;
@@ -97,13 +97,14 @@ cleanup() {
             kill "$p" 2>/dev/null || true
         fi
     done
-    rm -f "$MTK_RC_FILE"
+    rm -f "$MTK_RC_FILE" "$MTK_RC_FILE.out"
 }
 trap cleanup EXIT INT TERM
 
 run_mtk_live() {
     msg plug_brom_now
     : > "$MTK_RC_FILE"
+    : > "$MTK_RC_FILE.out"
     (
         cd "$MTK_DIR"
         python3 mtk.py "$@" >"$MTK_RC_FILE.out" 2>&1
@@ -117,7 +118,6 @@ run_mtk_live() {
     kill "$TAIL_PID" 2>/dev/null || true
     wait "$TAIL_PID" 2>/dev/null || true
     RC="$(cat "$MTK_RC_FILE" 2>/dev/null || echo 1)"
-    rm -f "$MTK_RC_FILE.out"
     if [ "$RC" -ne 0 ]; then
         msg mtk_fail "$RC"
         exit "$RC"
@@ -137,31 +137,35 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
     git python3 python3-pip python3-usb curl android-tools-fastboot libusb-1.0-0-dev
 
 msg async_dl
+export GIT_TERMINAL_PROMPT=0
 if [ -d "$MTK_DIR/.git" ]; then
-    git -C "$MTK_DIR" pull --ff-only -q &
+    (timeout 300 git -C "$MTK_DIR" pull --ff-only -q) &
     PID_MTK=$!
 else
-    git clone --depth=1 -q "$MTKCLIENT_REPO" "$MTK_DIR" &
+    rm -rf "$MTK_DIR"
+    (timeout 300 git clone --depth=1 -q "$MTKCLIENT_REPO" "$MTK_DIR") &
     PID_MTK=$!
 fi
 
-curl -fsSL "$DA_URL" -o "${WORK_DIR}/DA_BORAG.bin.part" &
+(curl -fsSL --connect-timeout 15 --max-time 240 "$DA_URL" -o "${WORK_DIR}/DA_BORAG.bin.part") &
 PID_DA=$!
 
-curl -fsSL "$PATCHER_URL" -o "${WORK_DIR}/patch-proinfo.py.part" &
+(curl -fsSL --connect-timeout 15 --max-time 120 "$PATCHER_URL" -o "${WORK_DIR}/patch-proinfo.py.part") &
 PID_PATCH=$!
 
 msg dl_wait
-DL_FAIL=0
-wait "$PID_MTK"   || DL_FAIL=1
+RC_MTK=0
+RC_DA=0
+RC_PATCH=0
+wait "$PID_MTK"   || RC_MTK=$?
 PID_MTK=""
-wait "$PID_DA"    || DL_FAIL=1
+wait "$PID_DA"    || RC_DA=$?
 PID_DA=""
-wait "$PID_PATCH" || DL_FAIL=1
+wait "$PID_PATCH" || RC_PATCH=$?
 PID_PATCH=""
 
-if [ "$DL_FAIL" -ne 0 ]; then
-    msg dl_fail
+if [ "$RC_MTK" -ne 0 ] || [ "$RC_DA" -ne 0 ] || [ "$RC_PATCH" -ne 0 ]; then
+    msg dl_fail "$RC_MTK" "$RC_DA" "$RC_PATCH"
     exit 1
 fi
 
