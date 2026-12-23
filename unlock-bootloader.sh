@@ -1,24 +1,20 @@
 #!/usr/bin/env bash
 # ==========================================================
-# COSMIC TEAM v3.0.8
+# COSMIC TEAM v3.0.9
 # Moto E22 / E22i - borag / borago
 # Integrated MTKClient + PROINFO patcher
 #
 # Changelog:
 # v3.0.0 - Base single-shot 14-partition MTKClient backup flow.
-# v3.0.6 - Plain sudo python3 mtk.py ... --loader=... with handshake retry.
-# v3.0.7 - Separated Preloader (0e8d:2000) vs BROM (0e8d:0003) USB monitor,
-#          started mtkclient before device connection, switched backup to
-#          rl directory output with per-partition verification, kept
-#          -verbose and -lang=es/en localization.
-# v3.0.8 - Removed awk -u (uses stdbuf -oL with fallback), restored
-#          single-shot mtk.py r backup for mtkclient compatibility, and
-#          added PYTHONUNBUFFERED=1 on MTKClient invocations.
+# v3.0.8 - Removed awk -u, restored single-shot mtk.py r backup.
+# v3.0.9 - Full EN/ES localization across prompts, confirms, warnings,
+#          and exit messages; single-line in-place live MTKClient status
+#          filter (no terminal scroll) across backup, write, and unlock.
 # ==========================================================
 
 set -u
 
-VERSION="3.0.8"
+VERSION="3.0.9"
 REPO="https://github.com/bkerler/mtkclient.git"
 DA_URL="https://github.com/elmendezz/Cosmic-BoragX/releases/download/da-v1/DA_BORAG.bin"
 
@@ -57,7 +53,7 @@ fi
 
 usage() {
     cat <<'EOF'
-COSMIC TEAM v3.0.8
+COSMIC TEAM v3.0.9
 
 Usage:
   ./unlock-bootloader.sh [-verbose] [-lang=es|en]
@@ -104,40 +100,76 @@ msg() {
         case "$KEY" in
             banner) echo "Cosmic Team - Desbloqueo Moto E22 / E22i" ;;
             setup) echo "Preparando Cosmic..." ;;
+            quiet_hint) echo "Modo silencioso en vivo (1 línea). Usa -verbose para ver todo." ;;
+            verbose_hint) echo "VERBOSE ACTIVADO" ;;
             images) echo "Buscando imágenes..." ;;
+            place_imgs) echo "Coloca las imágenes en:" ;;
+            examples) echo "Ejemplos:" ;;
+            press_enter_imgs) echo "Presiona ENTER cuando estén listas..." ;;
             apt) echo "Instalando dependencias..." ;;
             mtk) echo "Preparando mtkclient..." ;;
             da) echo "Descargando DA..." ;;
             usb) echo "Conecta el teléfono APAGADO manteniendo botones para BROM (mtkclient ya está escuchando)..." ;;
-            detect) echo "Monitoreando USB (Preloader 0e8d:2000 vs BROM 0e8d:0003) y salida de mtkclient..." ;;
+            detect) echo "Monitoreando USB y salida de mtkclient en vivo..." ;;
             backup) echo "Respaldando 14 particiones..." ;;
             patch) echo "Parcheando proinfo..." ;;
+            warn_patch) echo "Se escribirá proinfo_patched.bin en el teléfono." ;;
+            ask_patch) echo "Escribe PATCH para continuar: " ;;
             write) echo "Escribiendo proinfo..." ;;
+            warn_unlock) echo "Modificar seccfg puede provocar un factory reset." ;;
+            ask_unlock) echo "Escribe UNLOCK para continuar: " ;;
             unlock) echo "Desbloqueando seccfg..." ;;
             fastboot_guide) echo "Desconecta el cable USB y mantén presionados Volumen Arriba + Power hasta entrar a Fastboot (suéltalos al entrar)." ;;
+            fastboot_ready) echo "Presiona ENTER cuando estés listo para esperar Fastboot... " ;;
             fastboot) echo "Esperando Fastboot (sin límite de tiempo)..." ;;
+            warn_lk) echo "Comprueba que CosmicLK corresponde a borag/borago." ;;
+            ask_lk) echo "Escribe FLASH para continuar: " ;;
             lk) echo "Flasheando CosmicLK..." ;;
+            warn_twrp) echo "Se reemplazará boot_a por la imagen TWRP." ;;
+            ask_twrp) echo "Escribe TWRP para continuar: " ;;
             twrp) echo "Flasheando TWRP..." ;;
+            cancelled) echo "Cancelado." ;;
+            op_cancelled) echo "Operación cancelada." ;;
+            no_continue) echo "No se continuarán las operaciones." ;;
+            press_enter_exit) echo "Presiona ENTER para salir..." ;;
             done) echo "Proceso terminado correctamente." ;;
         esac
     else
         case "$KEY" in
             banner) echo "Cosmic Team - Moto E22 / E22i Bootloader Unlock" ;;
             setup) echo "Preparing Cosmic..." ;;
+            quiet_hint) echo "Live single-line quiet mode. Use -verbose for full logs." ;;
+            verbose_hint) echo "VERBOSE ENABLED" ;;
             images) echo "Searching images..." ;;
+            place_imgs) echo "Place the images inside:" ;;
+            examples) echo "Examples:" ;;
+            press_enter_imgs) echo "Press ENTER once the images are in place..." ;;
             apt) echo "Installing dependencies..." ;;
             mtk) echo "Preparing mtkclient..." ;;
             da) echo "Downloading DA..." ;;
             usb) echo "Connect the POWERED-OFF phone holding buttons for BROM (mtkclient is already listening)..." ;;
-            detect) echo "Monitoring USB (Preloader 0e8d:2000 vs BROM 0e8d:0003) and mtkclient output..." ;;
+            detect) echo "Monitoring USB and live mtkclient output..." ;;
             backup) echo "Backing up 14 partitions..." ;;
             patch) echo "Patching proinfo..." ;;
+            warn_patch) echo "proinfo_patched.bin will be written to the phone." ;;
+            ask_patch) echo "Type PATCH to continue: " ;;
             write) echo "Writing proinfo..." ;;
+            warn_unlock) echo "Modifying seccfg may trigger a factory reset." ;;
+            ask_unlock) echo "Type UNLOCK to continue: " ;;
             unlock) echo "Unlocking seccfg..." ;;
             fastboot_guide) echo "Unplug the USB cable and hold Volume Up + Power until Fastboot appears (release them once in Fastboot)." ;;
+            fastboot_ready) echo "Press ENTER once ready to wait for Fastboot... " ;;
             fastboot) echo "Waiting for Fastboot (no timeout)..." ;;
+            warn_lk) echo "Verify CosmicLK matches borag/borago." ;;
+            ask_lk) echo "Type FLASH to continue: " ;;
             lk) echo "Flashing CosmicLK..." ;;
+            warn_twrp) echo "boot_a will be replaced with the TWRP image." ;;
+            ask_twrp) echo "Type TWRP to continue: " ;;
             twrp) echo "Flashing TWRP..." ;;
+            cancelled) echo "Cancelled." ;;
+            op_cancelled) echo "Operation cancelled." ;;
+            no_continue) echo "Stopping further operations." ;;
+            press_enter_exit) echo "Press ENTER to exit..." ;;
             done) echo "Process completed successfully." ;;
         esac
     fi
@@ -234,17 +266,17 @@ die() {
     fail "$*"
     echo
     warn "Log: $LOG"
-    warn "No se continuarán las operaciones."
+    warn "$(msg no_continue)"
 
     if [ -t 0 ]; then
-        read -r -p "Presiona ENTER para salir..." _ || true
+        read -r -p "$(msg press_enter_exit) " _ || true
     fi
 
     exit 1
 }
 
 # ----------------------------------------------------------
-# USB State Monitor (informational only; never gates mtkclient)
+# USB State Monitor (single-line status updates)
 # ----------------------------------------------------------
 
 usb_state_monitor() {
@@ -255,14 +287,18 @@ usb_state_monitor() {
         if printf '%s\n' "$LSUSB_OUT" | grep -qi '0e8d:0003'; then
             STATE="BROM (0e8d:0003)"
         elif printf '%s\n' "$LSUSB_OUT" | grep -qi '0e8d:2000'; then
-            STATE="PRELOADER (0e8d:2000 - NOT BROM)"
+            if [ "$LANGUAGE" = es ]; then
+                STATE="PRELOADER (0e8d:2000 - no es BROM)"
+            else
+                STATE="PRELOADER (0e8d:2000 - not BROM)"
+            fi
         fi
 
         if [ -n "$STATE" ] && [ "$STATE" != "$LAST_STATE" ]; then
             if [ "$LANGUAGE" = es ]; then
-                printf '\r\033[K%s[USB]%s Estado detectado: %s\n' "$YELLOW" "$RESET" "$STATE"
+                printf '\r\033[K%s[USB]%s %s' "$YELLOW" "$RESET" "$STATE"
             else
-                printf '\r\033[K%s[USB]%s Detected state: %s\n' "$YELLOW" "$RESET" "$STATE"
+                printf '\r\033[K%s[USB]%s %s' "$YELLOW" "$RESET" "$STATE"
             fi
             LAST_STATE="$STATE"
         fi
@@ -332,18 +368,34 @@ run_step() {
         fail "$LABEL (exit $RC)"
         echo "----- ERROR -----"
         tail -n 35 "$STEP_LOG"
-        die "Operación cancelada."
+        die "$(msg op_cancelled)"
     fi
 
     ok "$LABEL"
 }
 
+# Updates a single line in place without scrolling the terminal.
 run_filtered_mtk() {
     if command -v stdbuf >/dev/null 2>&1; then
-        "$@" 2>&1 | stdbuf -oL awk '
-            BEGIN { IGNORECASE = 1 }
-            /port|brom|preloader|handshake|da|status|progress|error|disconnect|usb|libusb|timeout|failed|done|wrote|read|partitions/ {
-                print "[mtk] " $0
+        "$@" 2>&1 | stdbuf -oL awk -v cyan="$CYAN" -v yellow="$YELLOW" -v red="$RED" -v reset="$RESET" '
+            function trim(s) {
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+                return s
+            }
+            {
+                line = trim($0)
+                if (line == "") next
+                low = tolower(line)
+                if (low ~ /error|disconnect|libusb|timeout|failed|mismatch/) {
+                    printf "\r\033[K%s[mtk!]%s %s\n", red, reset, substr(line, 1, 95)
+                    fflush()
+                } else if (low ~ /port|brom|preloader|handshake|da|status|progress|wrote|read|dumped|partitions|done/) {
+                    printf "\r\033[K%s[mtk]%s %s", cyan, reset, substr(line, 1, 95)
+                    fflush()
+                }
+            }
+            END {
+                printf "\r\033[K"
                 fflush()
             }
         ' | tee -a "$STEP_LOG"
@@ -380,19 +432,28 @@ run_mtk_step() {
 
         kill "$MON_PID" 2>/dev/null || true
         wait "$MON_PID" 2>/dev/null || true
+        printf '\r\033[K'
 
         cat "$STEP_LOG" >> "$LOG"
 
         if [ "$RC" -eq 0 ]; then
-            if grep -qiE 'preloader' "$STEP_LOG" && ! grep -qiE 'brom|handshake|da ok|protection|status' "$STEP_LOG"; then
-                warn "Only Preloader activity appeared without confirmed handshake; retrying..."
+            if grep -qiE 'preloader' "$STEP_LOG" && ! grep -qiE 'brom|handshake|da ok|protection|status|dumped|wrote|unlock' "$STEP_LOG"; then
+                if [ "$LANGUAGE" = es ]; then
+                    warn "Solo hubo actividad de Preloader sin confirmar handshake; reintentando..."
+                else
+                    warn "Only Preloader activity appeared without confirmed handshake; retrying..."
+                fi
             else
                 ok "$LABEL"
                 return 0
             fi
         fi
 
-        warn "mtkclient exited ($RC) on attempt #$ATTEMPT. Re-listening for next BROM/handshake window..."
+        if [ "$LANGUAGE" = es ]; then
+            warn "mtkclient salió ($RC) en intento #$ATTEMPT. Reescuchando ventana BROM..."
+        else
+            warn "mtkclient exited ($RC) on attempt #$ATTEMPT. Re-listening for next BROM window..."
+        fi
         ATTEMPT=$((ATTEMPT + 1))
         sleep 0.2
     done
@@ -469,9 +530,9 @@ msg setup
 ok "$COSMIC"
 
 if [ "$VERBOSE" -eq 1 ]; then
-    warn "VERBOSE ACTIVADO"
+    warn "$(msg verbose_hint)"
 else
-    info "Modo silencioso con filtro mtkclient. Usa -verbose para ver todo."
+    info "$(msg quiet_hint)"
 fi
 
 # ----------------------------------------------------------
@@ -494,11 +555,11 @@ select_image() {
 
     COUNT="$(printf '%s\n' "$RESULT" | awk 'NF {n++} END {print n+0}')"
 
-    [ "$COUNT" -gt 0 ] || die "No se encontró $NAME en $COSMIC"
+    [ "$COUNT" -gt 0 ] || die "No $NAME image found in $COSMIC"
 
     [ "$COUNT" -eq 1 ] || {
         printf '%s\n' "$RESULT"
-        die "Hay varias imágenes $NAME. Deja solamente una."
+        die "Multiple $NAME images found. Keep only one."
     }
 
     printf '%s\n' "$RESULT"
@@ -509,14 +570,14 @@ LK_FOUND="$(find_lk)"
 
 if [ -z "$TWRP_FOUND" ] || [ -z "$LK_FOUND" ]; then
     echo
-    warn "Coloca las imágenes en:"
+    warn "$(msg place_imgs)"
     echo "$COSMIC"
     echo
-    echo "Ejemplos:"
+    echo "$(msg examples)"
     echo "  TWRP-3.7.0.img"
     echo "  CosmicLK_V1.img"
     echo
-    read -r -p "Presiona ENTER cuando estén listas..." _
+    read -r -p "$(msg press_enter_imgs) " _
 
     TWRP_FOUND="$(find_twrp)"
     LK_FOUND="$(find_lk)"
@@ -525,8 +586,8 @@ fi
 TWRP_IMG="$(select_image TWRP "$TWRP_FOUND")"
 LK_IMG="$(select_image CosmicLK "$LK_FOUND")"
 
-[ -s "$TWRP_IMG" ] || die "TWRP vacío."
-[ -s "$LK_IMG" ] || die "CosmicLK vacío."
+[ -s "$TWRP_IMG" ] || die "TWRP image is empty."
+[ -s "$LK_IMG" ] || die "CosmicLK image is empty."
 
 ok "TWRP: $(basename "$TWRP_IMG")"
 ok "LK: $(basename "$LK_IMG")"
@@ -716,10 +777,10 @@ ok "Patched PROINFO verified."
 # ----------------------------------------------------------
 
 echo
-warn "Se escribirá proinfo_patched.bin en el teléfono."
-read -r -p "Escribe PATCH para continuar: " CONFIRM
+warn "$(msg warn_patch)"
+read -r -p "$(msg ask_patch)" CONFIRM
 
-[ "$CONFIRM" = PATCH ] || die "Cancelled."
+[ "$CONFIRM" = PATCH ] || die "$(msg cancelled)"
 
 msg write
 
@@ -733,10 +794,10 @@ run_mtk_step "Writing PROINFO" \
 # ----------------------------------------------------------
 
 echo
-warn "La modificación de seccfg puede provocar un factory reset."
-read -r -p "Escribe UNLOCK para continuar: " CONFIRM
+warn "$(msg warn_unlock)"
+read -r -p "$(msg ask_unlock)" CONFIRM
 
-[ "$CONFIRM" = UNLOCK ] || die "Cancelled."
+[ "$CONFIRM" = UNLOCK ] || die "$(msg cancelled)"
 
 msg unlock
 
@@ -751,7 +812,7 @@ run_mtk_step "Unlocking SECCFG" \
 echo
 warn "$(msg fastboot_guide)"
 if [ -t 0 ]; then
-    read -r -p "Press ENTER once ready to wait for Fastboot... " _ || true
+    read -r -p "$(msg fastboot_ready)" _ || true
 fi
 
 FB="$(wait_fastboot_forever "$(msg fastboot)")"
@@ -763,10 +824,10 @@ ok "Fastboot: $FB"
 # ----------------------------------------------------------
 
 echo
-warn "Comprueba que CosmicLK corresponde a borag/borago."
-read -r -p "Escribe FLASH para continuar: " CONFIRM
+warn "$(msg warn_lk)"
+read -r -p "$(msg ask_lk)" CONFIRM
 
-[ "$CONFIRM" = FLASH ] || die "Cancelled."
+[ "$CONFIRM" = FLASH ] || die "$(msg cancelled)"
 
 msg lk
 
@@ -787,10 +848,10 @@ ok "Bootloader detected again: $FB"
 # ----------------------------------------------------------
 
 echo
-warn "Se reemplazará boot_a por la imagen TWRP."
-read -r -p "Escribe TWRP para continuar: " CONFIRM
+warn "$(msg warn_twrp)"
+read -r -p "$(msg ask_twrp)" CONFIRM
 
-[ "$CONFIRM" = TWRP ] || die "Cancelled."
+[ "$CONFIRM" = TWRP ] || die "$(msg cancelled)"
 
 msg twrp
 
@@ -816,5 +877,5 @@ ok "Log: $LOG"
 echo
 
 if [ -t 0 ]; then
-    read -r -p "Presiona ENTER para salir..." _
+    read -r -p "$(msg press_enter_exit) " _
 fi
