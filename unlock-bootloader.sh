@@ -1,21 +1,20 @@
 #!/usr/bin/env bash
 # ==========================================================
-# COSMIC TEAM v3.0.6
+# COSMIC TEAM v3.0.7
 # Moto E22 / E22i - borag / borago
 # Integrated MTKClient + PROINFO patcher
 #
 # Changelog:
 # v3.0.0 - Base working single-shot 14-partition MTKClient backup flow.
-# v3.0.5 - Restored single-shot backup, added handshake retry, localized
-#          PROINFO easter egg, Fastboot guide, and joke loop.
-# v3.0.6 - Switched MTKClient calls to plain sudo python3 mtk.py ...
-#          --loader=... with no extra flags, keeping handshake re-detect
-#          retry around the command.
+# v3.0.6 - Plain sudo python3 mtk.py ... --loader=... with handshake retry.
+# v3.0.7 - Removed lsusb and pre-wait_mtk gating; launches mtkclient
+#          directly with live output filtering and immediate loop retry
+#          for microsecond BROM/handshake windows.
 # ==========================================================
 
 set -u
 
-VERSION="3.0.6"
+VERSION="3.0.7"
 REPO="https://github.com/bkerler/mtkclient.git"
 DA_URL="https://github.com/elmendezz/Cosmic-BoragX/releases/download/da-v1/DA_BORAG.bin"
 
@@ -54,7 +53,7 @@ fi
 
 usage() {
     cat <<'EOF'
-COSMIC TEAM v3.0.6
+COSMIC TEAM v3.0.7
 
 Usage:
   ./unlock-bootloader.sh [-verbose] [-lang=es|en]
@@ -105,8 +104,8 @@ msg() {
             apt) echo "Instalando dependencias..." ;;
             mtk) echo "Preparando mtkclient..." ;;
             da) echo "Descargando DA..." ;;
-            usb) echo "Conecta el teléfono APAGADO en modo BROM." ;;
-            detect) echo "Detectando dispositivo MediaTek..." ;;
+            usb) echo "Conecta el teléfono APAGADO (ventana BROM/Preloader activa)..." ;;
+            detect) echo "Escuchando salida de mtkclient..." ;;
             backup) echo "Respaldando particiones seleccionadas..." ;;
             patch) echo "Parcheando proinfo..." ;;
             write) echo "Escribiendo proinfo..." ;;
@@ -125,8 +124,8 @@ msg() {
             apt) echo "Installing dependencies..." ;;
             mtk) echo "Preparing mtkclient..." ;;
             da) echo "Downloading DA..." ;;
-            usb) echo "Connect the POWERED-OFF phone in BROM mode." ;;
-            detect) echo "Detecting MediaTek device..." ;;
+            usb) echo "Connect the POWERED-OFF phone (BROM/Preloader window active)..." ;;
+            detect) echo "Listening to mtkclient output..." ;;
             backup) echo "Backing up selected partitions..." ;;
             patch) echo "Patching proinfo..." ;;
             write) echo "Writing proinfo..." ;;
@@ -308,34 +307,43 @@ run_step() {
     ok "$LABEL"
 }
 
+# Direct MTKClient runner: no lsusb gating, live filtered output,
+# continuous retry loop on disconnect/handshake drops.
 run_mtk_step() {
     LABEL="$1"
     shift
-    MAX_RETRIES=3
     ATTEMPT=1
 
-    while [ "$ATTEMPT" -le "$MAX_RETRIES" ]; do
-        run_step_once "$LABEL" "$@"
-        RC=$?
+    msg usb
+    msg detect
+
+    while true; do
+        : > "$STEP_LOG"
+
+        if [ "$VERBOSE" -eq 1 ]; then
+            "$@" 2>&1 | tee -a "$STEP_LOG"
+            RC=${PIPESTATUS[0]}
+        else
+            "$@" 2>&1 | awk -u '
+                BEGIN { IGNORECASE = 1 }
+                /port|brom|preloader|handshake|da|status|progress|error|disconnect|usb|libusb|timeout|failed|done|wrote|read/ {
+                    print "[mtk] " $0
+                    fflush()
+                }
+            ' | tee -a "$STEP_LOG"
+            RC=${PIPESTATUS[0]}
+        fi
+
+        cat "$STEP_LOG" >> "$LOG"
 
         if [ "$RC" -eq 0 ]; then
             ok "$LABEL"
             return 0
         fi
 
-        if grep -qiE 'device disconnected|usb|libusb|handshake|protocol error|timed out|resource busy|pipe error' "$STEP_LOG"; then
-            warn "Handshake/USB disconnected during: $LABEL (attempt $ATTEMPT/$MAX_RETRIES)."
-            if [ "$ATTEMPT" -lt "$MAX_RETRIES" ]; then
-                wait_mtk
-                ATTEMPT=$((ATTEMPT + 1))
-                continue
-            fi
-        fi
-
-        fail "$LABEL (exit $RC)"
-        echo "----- ERROR -----"
-        tail -n 35 "$STEP_LOG"
-        die "Operación cancelada."
+        warn "mtkclient exited ($RC) on attempt #$ATTEMPT. Keeping listener active for next BROM/handshake window..."
+        ATTEMPT=$((ATTEMPT + 1))
+        sleep 0.2
     done
 }
 
@@ -412,7 +420,7 @@ ok "$COSMIC"
 if [ "$VERBOSE" -eq 1 ]; then
     warn "VERBOSE ACTIVADO"
 else
-    info "Modo silencioso. Usa -verbose para ver todos los logs."
+    info "Modo silencioso con filtro mtkclient. Usa -verbose para ver todo."
 fi
 
 # ----------------------------------------------------------
@@ -550,38 +558,8 @@ sudo udevadm trigger --subsystem-match=usb
 
 ok "USB rules installed."
 
-# ----------------------------------------------------------
-# BROM detection
-# ----------------------------------------------------------
-
-detect_mtk() {
-    lsusb 2>/dev/null | grep -i 'ID 0e8d:' || true
-}
-
-wait_mtk() {
-    msg usb
-    msg detect
-
-    N=0
-
-    while [ "$N" -lt 90 ]; do
-        FOUND="$(detect_mtk)"
-
-        if [ -n "$FOUND" ]; then
-            echo
-            ok "MediaTek detected:"
-            echo "$FOUND"
-            return 0
-        fi
-
-        printf '\rWaiting for BROM: %02ds' "$N"
-        sleep 1
-        N=$((N + 1))
-    done
-
-    echo
-    die "No MediaTek USB device detected (VID 0e8d)."
-}
+# Cache sudo credentials once before starting MTKClient loops.
+sudo -v || true
 
 # ----------------------------------------------------------
 # BACKUP - EXACT 14 PARTITIONS
@@ -592,8 +570,6 @@ msg backup
 PARTITIONS="boot_a,boot_b,vbmeta_a,vbmeta_b,vbmeta_system_a,vbmeta_system_b,vbmeta_vendor_a,vbmeta_vendor_b,nvdata,nvcfg,seccfg,proinfo,nvram,logo"
 
 FILES="$BACKUP/boot_a.bin,$BACKUP/boot_b.bin,$BACKUP/vbmeta_a.bin,$BACKUP/vbmeta_b.bin,$BACKUP/vbmeta_system_a.bin,$BACKUP/vbmeta_system_b.bin,$BACKUP/vbmeta_vendor_a.bin,$BACKUP/vbmeta_vendor_b.bin,$BACKUP/nvdata.bin,$BACKUP/nvcfg.bin,$BACKUP/seccfg.bin,$BACKUP/proinfo.bin,$BACKUP/nvram.bin,$BACKUP/logo.bin"
-
-wait_mtk
 
 run_mtk_step "Backing up 14 partitions" \
     sudo python3 "$MTK/mtk.py" r "$PARTITIONS" "$FILES" \
@@ -696,8 +672,6 @@ read -r -p "Escribe PATCH para continuar: " CONFIRM
 
 [ "$CONFIRM" = PATCH ] || die "Cancelled."
 
-wait_mtk
-
 msg write
 
 run_mtk_step "Writing PROINFO" \
@@ -714,8 +688,6 @@ warn "La modificación de seccfg puede provocar un factory reset."
 read -r -p "Escribe UNLOCK para continuar: " CONFIRM
 
 [ "$CONFIRM" = UNLOCK ] || die "Cancelled."
-
-wait_mtk
 
 msg unlock
 
