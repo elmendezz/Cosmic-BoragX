@@ -1,29 +1,27 @@
 
 #!/usr/bin/env sh
 # ==========================================================
-# COSMIC TEAM v3.0.13
+# COSMIC TEAM v3.0.14
 # Moto E22 / E22i - borag / borago
 #
-# Integrated MTKClient + PROINFO patcher
-# POSIX SH compatible
+# MTKCLIENT + PROINFO PATCHER + FASTBOOT + TWRP
+# POSIX SH COMPATIBLE
 #
-# CHANGELOG:
-# v3.0.0  - Base single-shot 14-partition MTKClient backup.
-# v3.0.8  - Removed awk -u; restored single-shot backup.
-# v3.0.9  - Full EN/ES localization.
-# v3.0.10 - Single-line in-place TUI.
-# v3.0.11 - Alternate screen and persistent banner.
-# v3.0.12 - Initial mawk compatibility fixes.
-# v3.0.13 - Removed AWK from MTKClient live filter.
-#           Fixed competing FIFO readers.
-#           Added complete output logging.
-#           Improved terminal colors and cleanup.
-#           Improved POSIX shell compatibility.
+# CHANGELOG
+# v3.0.12 - Persistent banner and terminal interface.
+# v3.0.13 - Removed AWK from MTKClient FIFO filtering.
+# v3.0.14 - Fixed Fastboot command substitution crash.
+#           Added independent live operation/progress lines.
+#           Added CR/LF progress stream processing.
+#           Improved backup filename validation.
+#           Improved path handling and logging.
+#           Added terminal size handling.
+#           Improved cleanup and error handling.
 # ==========================================================
 
 set -u
 
-VERSION="3.0.13"
+VERSION="3.0.14"
 
 REPO="https://github.com/bkerler/mtkclient.git"
 DA_URL="https://github.com/elmendezz/Cosmic-BoragX/releases/download/da-v1/DA_BORAG.bin"
@@ -56,8 +54,8 @@ CYAN=''
 BLUE=''
 MAGENTA=''
 WHITE=''
-BOLD=''
 DIM=''
+BOLD=''
 RESET=''
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -68,8 +66,8 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
     BLUE=$(printf '\033[38;5;39m')
     MAGENTA=$(printf '\033[38;5;213m')
     WHITE=$(printf '\033[38;5;255m')
-    BOLD=$(printf '\033[1m')
     DIM=$(printf '\033[2m')
+    BOLD=$(printf '\033[1m')
     RESET=$(printf '\033[0m')
 fi
 
@@ -79,16 +77,16 @@ fi
 
 usage() {
     cat <<EOF
-${BOLD}${CYAN}COSMIC TEAM v${VERSION}${RESET}
+COSMIC TEAM v${VERSION}
 
 Usage:
   ./unlock-bootloader.sh [-verbose] [-lang=es|en]
 
 Options:
-  -v, --verbose     Show complete MTKClient output
-  -lang=es          Spanish interface
-  -lang=en          English interface
-  -h, --help        Show this help
+  -v, --verbose     Complete MTKClient output
+  -lang=es          Spanish
+  -lang=en          English
+  -h, --help        Help
 EOF
 }
 
@@ -116,21 +114,48 @@ while [ "$#" -gt 0 ]; do
 done
 
 # ----------------------------------------------------------
-# TERMINAL / TUI
+# GLOBAL TERMINAL STATE
 # ----------------------------------------------------------
 
 ALT_ACTIVE=0
+
 HEADER_ROWS=5
+OPERATION_ROW=6
+PROGRESS_ROW=7
+SCROLL_START=8
+
 STATUS_LINE="INITIALIZING"
+OPERATION_LINE="Waiting..."
+PROGRESS_LINE="Waiting for MTKClient..."
+
+TERM_COLS=80
+TERM_ROWS=24
+
+get_terminal_size() {
+    TERM_COLS=$(tput cols 2>/dev/null || printf '80')
+    TERM_ROWS=$(tput lines 2>/dev/null || printf '24')
+
+    case "$TERM_COLS" in
+        ''|*[!0-9]*) TERM_COLS=80 ;;
+    esac
+
+    case "$TERM_ROWS" in
+        ''|*[!0-9]*) TERM_ROWS=24 ;;
+    esac
+
+    [ "$TERM_COLS" -lt 36 ] && TERM_COLS=36
+    [ "$TERM_ROWS" -lt 10 ] && TERM_ROWS=10
+}
+
+# ----------------------------------------------------------
+# TEXT HELPERS
+# ----------------------------------------------------------
 
 clip_text() {
     MAX="$1"
     TXT="$2"
 
-    if [ "$MAX" -le 0 ]; then
-        printf ''
-        return
-    fi
+    [ "$MAX" -gt 0 ] || return 0
 
     LEN=$(printf '%s' "$TXT" | wc -m | tr -d ' ')
 
@@ -145,32 +170,32 @@ clip_text() {
     fi
 }
 
+clean_text() {
+    printf '%s' "$1" | tr -d '\r\n'
+}
+
+# ----------------------------------------------------------
+# BANNER
+# ----------------------------------------------------------
+
 draw_banner() {
     [ -t 1 ] || return 0
 
-    COLS=$(tput cols 2>/dev/null || echo 80)
+    get_terminal_size
 
-    case "$COLS" in
-        ''|*[!0-9]*) COLS=80 ;;
-    esac
-
-    [ "$COLS" -lt 36 ] && COLS=36
-
-    INNER=$((COLS - 4))
-
-    ST_CLEAN=$(printf '%s' "$STATUS_LINE" | tr -d '\r\n')
+    INNER=$((TERM_COLS - 4))
 
     TOP_TITLE="COSMIC TEAM v${VERSION} // MOTO E22 / E22i"
     SUB_TITLE="COSMIC BORAGX | LANG: $(printf '%s' "$LANGUAGE" | tr '[:lower:]' '[:upper:]') | MODE: $([ "$VERBOSE" -eq 1 ] && echo VERBOSE || echo QUIET)"
 
     TOP_VIEW=$(clip_text "$INNER" "$TOP_TITLE")
     SUB_VIEW=$(clip_text "$INNER" "$SUB_TITLE")
-    ST_VIEW=$(clip_text "$((INNER - 9))" "$ST_CLEAN")
+    ST_VIEW=$(clip_text "$((INNER - 9))" "$STATUS_LINE")
 
     RULE=''
     I=0
 
-    while [ "$I" -lt "$((COLS - 2))" ]; do
+    while [ "$I" -lt "$((TERM_COLS - 2))" ]; do
         RULE="${RULE}─"
         I=$((I + 1))
     done
@@ -199,24 +224,24 @@ draw_banner() {
     printf '\0338'
 }
 
+# ----------------------------------------------------------
+# SCREEN
+# ----------------------------------------------------------
+
 enter_alt_screen() {
     [ -t 1 ] || return 0
     [ "$ALT_ACTIVE" -eq 1 ] && return 0
 
-    ROWS=$(tput lines 2>/dev/null || echo 24)
-
-    case "$ROWS" in
-        ''|*[!0-9]*) ROWS=24 ;;
-    esac
-
-    [ "$ROWS" -lt 10 ] && ROWS=10
+    get_terminal_size
 
     printf '\033[?1049h\033[?25l'
-    printf '\033[%d;%dr' "$((HEADER_ROWS + 1))" "$ROWS"
-    printf '\033[%d;1H' "$((HEADER_ROWS + 1))"
+    printf '\033[%d;%dr' "$SCROLL_START" "$TERM_ROWS"
+    printf '\033[%d;1H' "$SCROLL_START"
 
     ALT_ACTIVE=1
+
     draw_banner
+    draw_live_lines
 }
 
 leave_alt_screen() {
@@ -226,16 +251,45 @@ leave_alt_screen() {
     fi
 }
 
+draw_live_lines() {
+    [ -t 1 ] || return 0
+
+    printf '\033[%d;1H\033[2K' "$OPERATION_ROW"
+    printf '%s[MTK]%s %s' "$CYAN" "$RESET" "$OPERATION_LINE"
+
+    printf '\033[%d;1H\033[2K' "$PROGRESS_ROW"
+    printf '%s[PROGRESS]%s %s' "$GREEN" "$RESET" "$PROGRESS_LINE"
+
+    printf '\033[%d;1H' "$SCROLL_START"
+}
+
 set_status() {
-    STATUS_LINE=$(printf '%s' "$*" | tr -d '\r\n')
+    STATUS_LINE=$(clean_text "$*")
     draw_banner
+}
+
+set_operation() {
+    OPERATION_LINE=$(clean_text "$*")
+
+    [ -t 1 ] || return 0
+
+    printf '\033[%d;1H\033[2K' "$OPERATION_ROW"
+    printf '%s[MTK]%s %s' "$CYAN" "$RESET" "$OPERATION_LINE"
+}
+
+set_progress() {
+    PROGRESS_LINE=$(clean_text "$*")
+
+    [ -t 1 ] || return 0
+
+    printf '\033[%d;1H\033[2K' "$PROGRESS_ROW"
+    printf '%s[PROGRESS]%s %s' "$GREEN" "$RESET" "$PROGRESS_LINE"
 }
 
 line_status() {
     [ -t 1 ] || return 0
 
-    printf '\033[%d;1H\033[2K%s' \
-        "$((HEADER_ROWS + 1))" "$*"
+    printf '\033[%d;1H\033[2K%s' "$SCROLL_START" "$*"
 }
 
 ok() {
@@ -257,24 +311,6 @@ fail() {
     set_status "ERROR: $*"
     line_status "${RED}[ERROR]${RESET} $*"
 }
-
-# ----------------------------------------------------------
-# CLEANUP
-# ----------------------------------------------------------
-
-RAW_FIFO_DIR=''
-
-cleanup() {
-    if [ -n "$RAW_FIFO_DIR" ] && [ -d "$RAW_FIFO_DIR" ]; then
-        rm -rf "$RAW_FIFO_DIR"
-    fi
-
-    leave_alt_screen
-}
-
-trap 'cleanup' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 # ----------------------------------------------------------
 # LANGUAGE
@@ -307,7 +343,7 @@ msg() {
     else
         case "$KEY" in
             place_imgs) echo "Place the images inside:" ;;
-            press_enter_imgs) echo "Press ENTER once the images are ready..." ;;
+            press_enter_imgs) echo "Press ENTER once images are ready..." ;;
             usb) echo "Connect POWERED-OFF phone holding buttons for BROM..." ;;
             warn_patch) echo "proinfo_patched.bin will be written to the phone." ;;
             ask_patch) echo "Type PATCH to continue: " ;;
@@ -327,6 +363,34 @@ msg() {
         esac
     fi
 }
+
+# ----------------------------------------------------------
+# CLEANUP
+# ----------------------------------------------------------
+
+RAW_FIFO_DIR=''
+READER_PID=''
+CMD_PID=''
+
+cleanup() {
+    if [ -n "$CMD_PID" ]; then
+        kill "$CMD_PID" 2>/dev/null || true
+    fi
+
+    if [ -n "$READER_PID" ]; then
+        kill "$READER_PID" 2>/dev/null || true
+    fi
+
+    if [ -n "$RAW_FIFO_DIR" ] && [ -d "$RAW_FIFO_DIR" ]; then
+        rm -rf "$RAW_FIFO_DIR"
+    fi
+
+    leave_alt_screen
+}
+
+trap 'cleanup' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ----------------------------------------------------------
 # TERMINAL LAUNCHER
@@ -362,7 +426,6 @@ launch_terminal() {
                         >/dev/null 2>&1 &
                     ;;
             esac
-
             return 0
         fi
     done
@@ -376,20 +439,16 @@ if [ "${COSMIC_IN_NEW_TERM:-0}" != 1 ]; then
     fi
 fi
 
-enter_alt_screen
+# ----------------------------------------------------------
+# INITIALIZATION
+# ----------------------------------------------------------
 
-# ----------------------------------------------------------
-# DIRECTORIES
-# ----------------------------------------------------------
+enter_alt_screen
 
 mkdir -p "$COSMIC" "$BACKUP" "$MTK" || exit 1
 
 : > "$LOG"
 : > "$STEP_LOG"
-
-# ----------------------------------------------------------
-# ERROR HANDLING
-# ----------------------------------------------------------
 
 die() {
     fail "$*"
@@ -397,7 +456,7 @@ die() {
 
     if [ -t 0 ]; then
         printf '\033[%d;1H\033[2K%s ' \
-            "$((HEADER_ROWS + 1))" "$(msg press_enter_exit)"
+            "$SCROLL_START" "$(msg press_enter_exit)"
         read -r _ || true
     fi
 
@@ -425,7 +484,7 @@ run_step_once() {
         IDX=$((I % 4 + 1))
         CH=$(printf '%s' "$SP" | cut -c "$IDX")
 
-        line_status "${CYAN}[${CH}]${RESET} ${LABEL}"
+        line_status "${CYAN}[${CH}]${RESET} $LABEL"
 
         sleep 0.15
         I=$((I + 1))
@@ -433,6 +492,7 @@ run_step_once() {
 
     wait "$CMD_PID"
     RC=$?
+    CMD_PID=''
 
     cat "$STEP_LOG" >> "$LOG"
 
@@ -448,7 +508,6 @@ run_step() {
 
     if [ "$RC" -ne 0 ]; then
         LAST_ERR=$(tail -n 1 "$STEP_LOG" 2>/dev/null | tr -d '\r\n')
-
         fail "$LABEL (exit $RC): $LAST_ERR"
         die "$(msg op_cancelled)"
     fi
@@ -457,16 +516,17 @@ run_step() {
 }
 
 # ----------------------------------------------------------
-# MTKCLIENT LIVE FILTER
+# MTKCLIENT STREAM READER
 #
-# IMPORTANT:
-# No AWK.
-# No competing FIFO readers.
-# One reader writes the COMPLETE log and updates the TUI.
+# Handles both CR and LF progress output.
+# A single reader writes the full log.
+# Progress is displayed on row 7.
+# Operations are displayed on row 6.
 # ----------------------------------------------------------
 
 run_filtered_mtk() {
     RAW_FIFO_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cosmic_mtk.XXXXXX") || return 1
+
     RAW_FIFO="$RAW_FIFO_DIR/output"
 
     mkfifo "$RAW_FIFO" || {
@@ -475,131 +535,125 @@ run_filtered_mtk() {
         return 1
     }
 
-    # Single FIFO reader.
-    # This avoids splitting output between tee and awk.
+    : > "$STEP_LOG"
 
     (
-        while IFS= read -r RAW_LINE || [ -n "$RAW_LINE" ]; do
+        # Convert carriage returns to line delimiters.
+        # This supports Python progress bars using \r.
+        tr '\r' '\n' < "$RAW_FIFO" |
+        while IFS= read -r RAW_LINE || [ -n "${RAW_LINE:-}" ]; do
 
-            # Preserve the ORIGINAL output in the log.
+            # Preserve every received line.
             printf '%s\n' "$RAW_LINE" >> "$STEP_LOG"
 
-            # Clean terminal carriage returns.
             CLEAN_LINE=$(printf '%s' "$RAW_LINE" | tr -d '\r')
 
-            [ -z "$CLEAN_LINE" ] && continue
-
-            STATUS=''
+            [ -n "$CLEAN_LINE" ] || continue
 
             case "$CLEAN_LINE" in
+
+                Progress:*|*' Progress:'*)
+                    set_progress "$CLEAN_LINE"
+                    continue
+                    ;;
 
                 *'Dumping partition "'*)
                     TMP="${CLEAN_LINE##*Dumping partition \"}"
                     TMP="${TMP%%\"*}"
-                    STATUS="Dumping $TMP"
+                    set_operation "Dumping $TMP"
+                    continue
                     ;;
 
                 *'All partitions were dumped'*)
-                    STATUS="All partitions dumped"
+                    set_operation "All partitions dumped"
+                    continue
                     ;;
 
                 *'DA hash mismatch'*)
-                    STATUS="DA hash mismatch - retry/continuing"
+                    set_operation "DA hash mismatch - retry/continuing"
+                    continue
                     ;;
 
                 *'Error on boot to send_data'*)
-                    STATUS="Boot send_data warning"
+                    set_operation "Boot send_data warning"
+                    continue
                     ;;
 
                 *'Waiting for PreLoader VCOM'*)
-                    STATUS="Waiting PreLoader/BROM VCOM..."
+                    set_operation "Waiting PreLoader/BROM VCOM..."
+                    continue
                     ;;
 
                 *'SOC_ID:'*)
-                    STATUS="Handshake SOC_ID detected"
+                    set_operation "Handshake SOC_ID detected"
+                    continue
                     ;;
 
                 *'Disconnect'*|*'disconnect'*)
-                    STATUS="USB disconnect detected"
+                    set_operation "USB disconnect detected"
+                    continue
                     ;;
 
-                *'Error'*|*'ERROR'*|*'error'*)
-                    STATUS="$CLEAN_LINE"
+                *'ERROR'*|*'Error'*|*'error'*)
+                    set_operation "$CLEAN_LINE"
+                    continue
                     ;;
 
-                *'Failed'*|*'FAILED'*|*'failed'*)
-                    STATUS="$CLEAN_LINE"
+                *'FAILED'*|*'Failed'*|*'failed'*)
+                    set_operation "$CLEAN_LINE"
+                    continue
                     ;;
 
                 *'Timeout'*|*'timeout'*)
-                    STATUS="$CLEAN_LINE"
+                    set_operation "$CLEAN_LINE"
+                    continue
                     ;;
 
-                *'partition'*|*'Partition'*)
-                    STATUS="$CLEAN_LINE"
+                *'Dumping'*|*'Reading'*|*'Writing'*|*'Wrote'*|*'Read'*)
+                    set_operation "$CLEAN_LINE"
+                    continue
                     ;;
 
-                *'USB'*|*'usb'*|*'USB'*)
-                    STATUS="$CLEAN_LINE"
+                *'BROM'*|*'Preloader'*|*'preloader'*|*'Handshake'*)
+                    set_operation "$CLEAN_LINE"
+                    continue
                     ;;
 
-                *'BROM'*|*'Preloader'*|*'preloader'*)
-                    STATUS="$CLEAN_LINE"
-                    ;;
-
-                *'Handshake'*|*'handshake'*)
-                    STATUS="$CLEAN_LINE"
-                    ;;
-
-                *'Writing'*|*'Reading'*|*'Dumping'*)
-                    STATUS="$CLEAN_LINE"
-                    ;;
-
-                *'Wrote'*|*'Read'*|*'Dumped'*)
-                    STATUS="$CLEAN_LINE"
-                    ;;
-
-                *'Progress'*|*'progress'*)
-                    STATUS="$CLEAN_LINE"
+                *'USB'*|*'usb'*|*'partition'*|*'Partition'*)
+                    set_operation "$CLEAN_LINE"
+                    continue
                     ;;
 
                 *'Finished'*|*'Done'*|*'done'*)
-                    STATUS="$CLEAN_LINE"
+                    set_operation "$CLEAN_LINE"
+                    continue
                     ;;
 
                 *'as '*)
                     case "$CLEAN_LINE" in
                         */*)
-                            STATUS="Dumped ${CLEAN_LINE##*/}"
+                            set_operation "Dumped ${CLEAN_LINE##*/}"
                             ;;
                     esac
+                    continue
                     ;;
 
                 *)
                     continue
                     ;;
             esac
-
-            # Remove terminal control characters.
-            STATUS=$(printf '%s' "$STATUS" | tr -d '\001-\010\013-\037')
-
-            STATUS=$(clip_text 100 "$STATUS")
-
-            if [ -n "$STATUS" ]; then
-                line_status "${CYAN}[MTK]${RESET} ${WHITE}${STATUS}${RESET}"
-            fi
-
-        done < "$RAW_FIFO"
+        done
     ) &
 
     READER_PID=$!
 
-    # MTKClient writes into the FIFO.
-    "$@" >"$RAW_FIFO" 2>&1
+    # MTKClient is the only writer.
+    "$@" > "$RAW_FIFO" 2>&1
     CMD_RC=$?
 
-    # Wait until all output has been consumed and logged.
+    # Wait for the reader to consume all buffered output.
     wait "$READER_PID" 2>/dev/null || true
+    READER_PID=''
 
     rm -rf "$RAW_FIFO_DIR"
     RAW_FIFO_DIR=''
@@ -618,30 +672,38 @@ run_mtk_step() {
     ATTEMPT=1
 
     info "$(msg usb)"
+    set_operation "$LABEL"
+    set_progress "Waiting for MTKClient..."
 
     while true; do
         : > "$STEP_LOG"
 
         if [ "$VERBOSE" -eq 1 ]; then
-            "$@" >>"$STEP_LOG" 2>&1
+            "$@" >> "$STEP_LOG" 2>&1
             RC=$?
+
+            cat "$STEP_LOG" >> "$LOG"
         else
             run_filtered_mtk "$@"
             RC=$?
+
+            cat "$STEP_LOG" >> "$LOG"
         fi
 
-        cat "$STEP_LOG" >> "$LOG"
-
         if [ "$RC" -eq 0 ]; then
+            set_progress "Operation completed."
             ok "$LABEL"
             return 0
         fi
 
         warn "MTKClient exit ($RC) attempt #$ATTEMPT. Re-listening..."
 
+        set_operation "Waiting for BROM reconnect..."
+        set_progress "Attempt: $ATTEMPT"
+
         ATTEMPT=$((ATTEMPT + 1))
 
-        sleep 0.2
+        sleep 0.5
     done
 }
 
@@ -655,7 +717,7 @@ random_fastboot_joke() {
     if [ "$LANGUAGE" = es ]; then
         case "$N_MOD" in
             0) echo "¿Ya te dio bootloop o todavía ni empieza?" ;;
-            1) echo "¡Felicidades, brickeaste tu Motoputa E22!" ;;
+            1) echo "¡Felicidades, Motoputa E22!" ;;
             2) echo "¿Sí apretaste Vol+ y Power?" ;;
             3) echo "Fastboot jugando a las escondidas..." ;;
             *) echo "Si huele a quemado no era el script..." ;;
@@ -663,7 +725,7 @@ random_fastboot_joke() {
     else
         case "$N_MOD" in
             0) echo "You are in a bootloop now!" ;;
-            1) echo "Great! You bricked your Motoputa E22!" ;;
+            1) echo "Great! Motoputa E22!" ;;
             2) echo "Hold Vol Up + Power!" ;;
             3) echo "Fastboot is taking a coffee break..." ;;
             *) echo "Still waiting for Fastboot..." ;;
@@ -673,30 +735,67 @@ random_fastboot_joke() {
 
 # ----------------------------------------------------------
 # FASTBOOT DETECTION
+#
+# IMPORTANT:
+# Do not use:
+# FB=$(wait_fastboot_forever ...)
+#
+# Command substitution creates a subshell and captures
+# terminal animation output. FASTBOOT_SERIAL is global.
 # ----------------------------------------------------------
+
+FASTBOOT_SERIAL=''
 
 wait_fastboot_forever() {
     LABEL="$1"
     N=0
+    FASTBOOT_SERIAL=''
+
+    set_operation "$LABEL"
+    set_progress "Waiting for Fastboot device..."
 
     while true; do
-        FB=$(fastboot devices 2>/dev/null | sed -n '1s/[[:space:]].*//p')
 
-        if [ -n "$FB" ]; then
-            printf '%s' "$FB"
+        FB_OUTPUT=$(fastboot devices 2>/dev/null)
+
+        FB_SERIAL=$(printf '%s\n' "$FB_OUTPUT" |
+            sed -n '1{s/[[:space:]].*$//; /^$/d; p;}')
+
+        if [ -n "$FB_SERIAL" ]; then
+            FASTBOOT_SERIAL="$FB_SERIAL"
+
+            set_operation "Fastboot connected: $FASTBOOT_SERIAL"
+            set_progress "Device detected successfully."
+
             return 0
         fi
 
         if [ $((N % 8)) -eq 0 ]; then
             JOKE=$(random_fastboot_joke)
-            line_status "${YELLOW}[${N}s]${RESET} ${JOKE}"
+            set_operation "$JOKE"
         else
-            line_status "${CYAN}${LABEL}: ${N}s${RESET}"
+            set_operation "$LABEL: ${N}s"
         fi
+
+        set_progress "Searching for Fastboot device..."
 
         sleep 1
         N=$((N + 1))
     done
+}
+
+# ----------------------------------------------------------
+# FASTBOOT DEVICE VALIDATION
+# ----------------------------------------------------------
+
+require_fastboot() {
+    FASTBOOT_SERIAL=''
+
+    wait_fastboot_forever "$(msg fastboot)"
+
+    [ -n "$FASTBOOT_SERIAL" ] || die "Fastboot serial unavailable."
+
+    ok "Fastboot: $FASTBOOT_SERIAL"
 }
 
 # ----------------------------------------------------------
@@ -710,8 +809,7 @@ prompt_confirm() {
 
     warn "$WARN_TXT"
 
-    printf '\033[%d;1H\033[2K%s' \
-        "$((HEADER_ROWS + 1))" "$ASK_TXT"
+    printf '\033[%d;1H\033[2K%s' "$SCROLL_START" "$ASK_TXT"
 
     IFS= read -r CONFIRM || CONFIRM=''
 
@@ -733,16 +831,19 @@ find_lk() {
 }
 
 select_image() {
-    NAME="$1"
-    RESULT="$2"
+    IMAGE_NAME="$1"
+    IMAGE_RESULTS="$2"
 
-    COUNT=$(printf '%s\n' "$RESULT" | grep -c '[^[:space:]]' || true)
+    IMAGE_COUNT=$(printf '%s\n' "$IMAGE_RESULTS" |
+        grep -c '[^[:space:]]' || true)
 
-    [ "$COUNT" -gt 0 ] || die "No $NAME image found in $COSMIC"
+    [ "$IMAGE_COUNT" -gt 0 ] ||
+        die "No $IMAGE_NAME image found in $COSMIC"
 
-    [ "$COUNT" -eq 1 ] || die "Multiple $NAME images found. Keep only one."
+    [ "$IMAGE_COUNT" -eq 1 ] ||
+        die "Multiple $IMAGE_NAME images found. Keep only one."
 
-    printf '%s\n' "$RESULT"
+    printf '%s\n' "$IMAGE_RESULTS"
 }
 
 TWRP_FOUND=$(find_twrp)
@@ -752,7 +853,7 @@ if [ -z "$TWRP_FOUND" ] || [ -z "$LK_FOUND" ]; then
     warn "$(msg place_imgs) $COSMIC"
 
     printf '\033[%d;1H\033[2K%s ' \
-        "$((HEADER_ROWS + 1))" "$(msg press_enter_imgs)"
+        "$SCROLL_START" "$(msg press_enter_imgs)"
 
     read -r _ || true
 
@@ -766,10 +867,44 @@ LK_IMG=$(select_image CosmicLK "$LK_FOUND")
 [ -s "$TWRP_IMG" ] || die "TWRP image is empty."
 [ -s "$LK_IMG" ] || die "CosmicLK image is empty."
 
-ok "TWRP: $(basename "$TWRP_IMG") | LK: $(basename "$LK_IMG")"
+ok "TWRP: $(basename "$TWRP_IMG")"
+ok "CosmicLK: $(basename "$LK_IMG")"
 
 # ----------------------------------------------------------
-# APT DEPENDENCIES
+# BACKUP DIRECTORY VALIDATION
+# ----------------------------------------------------------
+
+mkdir -p "$BACKUP" || die "Cannot create backup directory."
+
+BACKUP=$(cd "$BACKUP" && pwd -P) ||
+    die "Cannot resolve backup directory."
+
+# Never rename or shorten backup filenames.
+# Use absolute paths for MTKClient.
+
+PARTITION_NAMES="
+boot_a
+boot_b
+vbmeta_a
+vbmeta_b
+vbmeta_system_a
+vbmeta_system_b
+vbmeta_vendor_a
+vbmeta_vendor_b
+nvdata
+nvcfg
+seccfg
+proinfo
+nvram
+logo
+"
+
+PARTITIONS="boot_a,boot_b,vbmeta_a,vbmeta_b,vbmeta_system_a,vbmeta_system_b,vbmeta_vendor_a,vbmeta_vendor_b,nvdata,nvcfg,seccfg,proinfo,nvram,logo"
+
+FILES="$BACKUP/boot_a.bin,$BACKUP/boot_b.bin,$BACKUP/vbmeta_a.bin,$BACKUP/vbmeta_b.bin,$BACKUP/vbmeta_system_a.bin,$BACKUP/vbmeta_system_b.bin,$BACKUP/vbmeta_vendor_a.bin,$BACKUP/vbmeta_vendor_b.bin,$BACKUP/nvdata.bin,$BACKUP/nvcfg.bin,$BACKUP/seccfg.bin,$BACKUP/proinfo.bin,$BACKUP/nvram.bin,$BACKUP/logo.bin"
+
+# ----------------------------------------------------------
+# APT
 # ----------------------------------------------------------
 
 export DEBIAN_FRONTEND=noninteractive
@@ -812,7 +947,7 @@ fi
 [ -s "$MTK/mtk.py" ] || die "mtk.py not found."
 
 # ----------------------------------------------------------
-# DOWNLOAD DA
+# DA
 # ----------------------------------------------------------
 
 if [ ! -s "$MTK/DA_BORAG.bin" ]; then
@@ -830,7 +965,7 @@ fi
 ok "DA_BORAG.bin ready."
 
 # ----------------------------------------------------------
-# UDEV RULES
+# UDEV
 # ----------------------------------------------------------
 
 sudo tee /etc/udev/rules.d/51-cosmic-mtk.rules >/dev/null <<'EOF'
@@ -843,18 +978,16 @@ run_step "Setting USB permissions" \
 
 sudo udevadm control --reload-rules >/dev/null 2>&1 || true
 sudo udevadm trigger --subsystem-match=usb >/dev/null 2>&1 || true
-
 sudo -v || true
 
 ok "USB rules installed."
 
 # ----------------------------------------------------------
-# BACKUP - 14 PARTITIONS
+# BACKUP 14 PARTITIONS
 # ----------------------------------------------------------
 
-PARTITIONS="boot_a,boot_b,vbmeta_a,vbmeta_b,vbmeta_system_a,vbmeta_system_b,vbmeta_vendor_a,vbmeta_vendor_b,nvdata,nvcfg,seccfg,proinfo,nvram,logo"
-
-FILES="$BACKUP/boot_a.bin,$BACKUP/boot_b.bin,$BACKUP/vbmeta_a.bin,$BACKUP/vbmeta_b.bin,$BACKUP/vbmeta_system_a.bin,$BACKUP/vbmeta_system_b.bin,$BACKUP/vbmeta_vendor_a.bin,$BACKUP/vbmeta_vendor_b.bin,$BACKUP/nvdata.bin,$BACKUP/nvcfg.bin,$BACKUP/seccfg.bin,$BACKUP/proinfo.bin,$BACKUP/nvram.bin,$BACKUP/logo.bin"
+set_operation "Preparing 14 partition backup"
+set_progress "Waiting for BROM..."
 
 run_mtk_step "Backing up 14 partitions" \
     sudo env PYTHONUNBUFFERED=1 \
@@ -866,6 +999,8 @@ run_mtk_step "Backing up 14 partitions" \
 # VERIFY BACKUPS
 # ----------------------------------------------------------
 
+BACKUP_COUNT=0
+
 for NAME in \
     boot_a boot_b \
     vbmeta_a vbmeta_b \
@@ -873,8 +1008,20 @@ for NAME in \
     vbmeta_vendor_a vbmeta_vendor_b \
     nvdata nvcfg seccfg proinfo nvram logo
 do
-    [ -s "$BACKUP/$NAME.bin" ] || die "Backup missing: $NAME.bin"
+    FILE="$BACKUP/$NAME.bin"
+
+    if [ ! -s "$FILE" ]; then
+        die "Backup missing or empty: $FILE"
+    fi
+
+    BACKUP_COUNT=$((BACKUP_COUNT + 1))
+
+    SIZE=$(wc -c < "$FILE" | tr -d ' ')
+
+    line_status "${GREEN}[BACKUP ${BACKUP_COUNT}/14]${RESET} ${NAME}.bin (${SIZE} bytes)"
 done
+
+[ "$BACKUP_COUNT" -eq 14 ] || die "Backup count mismatch."
 
 ok "14 backups verified."
 
@@ -882,7 +1029,7 @@ ok "14 backups verified."
 # PROINFO PATCH
 # ----------------------------------------------------------
 
-python3 - "$BACKUP/proinfo.bin" "$MTK/proinfo_patched.bin" "$LANGUAGE" <<'PY'
+python3 - "$BACKUP/proinfo.bin" "$MTK/proinfo_patched.bin" <<'PY'
 from pathlib import Path
 import shutil
 import sys
@@ -929,7 +1076,7 @@ RC=$?
 
 [ "$RC" -eq 0 ] || die "PROINFO patch failed."
 
-ok "Patched PROINFO verified."
+ok "PROINFO patched and verified."
 
 # ----------------------------------------------------------
 # WRITE PROINFO
@@ -962,21 +1109,18 @@ run_mtk_step "Unlocking SECCFG" \
     --loader="$MTK/DA_BORAG.bin"
 
 # ----------------------------------------------------------
-# FASTBOOT
+# ENTER FASTBOOT
 # ----------------------------------------------------------
 
 warn "$(msg fastboot_guide)"
 
 if [ -t 0 ]; then
     printf '\033[%d;1H\033[2K%s' \
-        "$((HEADER_ROWS + 1))" "$(msg fastboot_ready)"
-
+        "$SCROLL_START" "$(msg fastboot_ready)"
     read -r _ || true
 fi
 
-FB=$(wait_fastboot_forever "$(msg fastboot)")
-
-ok "Fastboot detected: $FB"
+require_fastboot
 
 # ----------------------------------------------------------
 # FLASH COSMICLK
@@ -997,9 +1141,7 @@ run_step "Flashing CosmicLK" \
 run_step "Rebooting bootloader" \
     fastboot reboot bootloader
 
-FB=$(wait_fastboot_forever "$(msg fastboot)")
-
-ok "Bootloader detected: $FB"
+require_fastboot
 
 # ----------------------------------------------------------
 # FLASH TWRP
@@ -1017,21 +1159,20 @@ run_step "Flashing TWRP" \
 # FINISH
 # ----------------------------------------------------------
 
-ok "$(msg done)"
-
 set_status "COSMIC TEAM COMPLETED"
 
-line_status "${GREEN}${BOLD}[SUCCESS]${RESET} $(msg done)"
+set_operation "All operations completed."
+set_progress "SUCCESS"
+
+ok "$(msg done)"
 
 printf '\n'
-
-printf '%sBackup:%s %s\n' "$CYAN" "$RESET" "$BACKUP"
+printf '%sBackup directory:%s %s\n' "$CYAN" "$RESET" "$BACKUP"
 printf '%sLog:%s %s\n' "$CYAN" "$RESET" "$LOG"
 
 if [ -t 0 ]; then
     printf '\033[%d;1H\033[2K%s ' \
-        "$((HEADER_ROWS + 1))" "$(msg press_enter_exit)"
-
+        "$SCROLL_START" "$(msg press_enter_exit)"
     read -r _ || true
 fi
 
