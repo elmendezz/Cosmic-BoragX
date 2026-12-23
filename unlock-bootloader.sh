@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==========================================================
-# COSMIC TEAM v3.0.7
+# COSMIC TEAM v3.0.8
 # Moto E22 / E22i - borag / borago
 # Integrated MTKClient + PROINFO patcher
 #
@@ -10,13 +10,15 @@
 # v3.0.7 - Separated Preloader (0e8d:2000) vs BROM (0e8d:0003) USB monitor,
 #          started mtkclient before device connection, switched backup to
 #          rl directory output with per-partition verification, kept
-#          -verbose and -lang=es/en localization, and replaced awk -u with
-#          stdbuf -oL + PYTHONUNBUFFERED=1.
+#          -verbose and -lang=es/en localization.
+# v3.0.8 - Removed awk -u (uses stdbuf -oL with fallback), restored
+#          single-shot mtk.py r backup for mtkclient compatibility, and
+#          added PYTHONUNBUFFERED=1 on MTKClient invocations.
 # ==========================================================
 
 set -u
 
-VERSION="3.0.7"
+VERSION="3.0.8"
 REPO="https://github.com/bkerler/mtkclient.git"
 DA_URL="https://github.com/elmendezz/Cosmic-BoragX/releases/download/da-v1/DA_BORAG.bin"
 
@@ -55,7 +57,7 @@ fi
 
 usage() {
     cat <<'EOF'
-COSMIC TEAM v3.0.7
+COSMIC TEAM v3.0.8
 
 Usage:
   ./unlock-bootloader.sh [-verbose] [-lang=es|en]
@@ -108,7 +110,7 @@ msg() {
             da) echo "Descargando DA..." ;;
             usb) echo "Conecta el teléfono APAGADO manteniendo botones para BROM (mtkclient ya está escuchando)..." ;;
             detect) echo "Monitoreando USB (Preloader 0e8d:2000 vs BROM 0e8d:0003) y salida de mtkclient..." ;;
-            backup) echo "Respaldando 14 particiones (rl)..." ;;
+            backup) echo "Respaldando 14 particiones..." ;;
             patch) echo "Parcheando proinfo..." ;;
             write) echo "Escribiendo proinfo..." ;;
             unlock) echo "Desbloqueando seccfg..." ;;
@@ -128,7 +130,7 @@ msg() {
             da) echo "Downloading DA..." ;;
             usb) echo "Connect the POWERED-OFF phone holding buttons for BROM (mtkclient is already listening)..." ;;
             detect) echo "Monitoring USB (Preloader 0e8d:2000 vs BROM 0e8d:0003) and mtkclient output..." ;;
-            backup) echo "Backing up 14 partitions (rl)..." ;;
+            backup) echo "Backing up 14 partitions..." ;;
             patch) echo "Patching proinfo..." ;;
             write) echo "Writing proinfo..." ;;
             unlock) echo "Unlocking seccfg..." ;;
@@ -611,20 +613,19 @@ ok "USB rules installed."
 sudo -v || true
 
 # ----------------------------------------------------------
-# BACKUP - EXACT 14 PARTITIONS (rl TO DIRECTORY)
+# BACKUP - EXACT 14 PARTITIONS (SINGLE-SHOT r)
 # ----------------------------------------------------------
 
 msg backup
 
 PARTITIONS="boot_a,boot_b,vbmeta_a,vbmeta_b,vbmeta_system_a,vbmeta_system_b,vbmeta_vendor_a,vbmeta_vendor_b,nvdata,nvcfg,seccfg,proinfo,nvram,logo"
-RL_DIR="$BACKUP/.rl_out"
-mkdir -p "$RL_DIR"
+
+FILES="$BACKUP/boot_a.bin,$BACKUP/boot_b.bin,$BACKUP/vbmeta_a.bin,$BACKUP/vbmeta_b.bin,$BACKUP/vbmeta_system_a.bin,$BACKUP/vbmeta_system_b.bin,$BACKUP/vbmeta_vendor_a.bin,$BACKUP/vbmeta_vendor_b.bin,$BACKUP/nvdata.bin,$BACKUP/nvcfg.bin,$BACKUP/seccfg.bin,$BACKUP/proinfo.bin,$BACKUP/nvram.bin,$BACKUP/logo.bin"
 
 run_mtk_step "Backing up 14 partitions" \
-    sudo env PYTHONUNBUFFERED=1 python3 "$MTK/mtk.py" rl "$PARTITIONS" "$RL_DIR" \
+    sudo env PYTHONUNBUFFERED=1 python3 "$MTK/mtk.py" r "$PARTITIONS" "$FILES" \
     --loader="$MTK/DA_BORAG.bin"
 
-# Normalize dumped partition files into $BACKUP/<part>.bin and validate.
 for NAME in \
     boot_a boot_b \
     vbmeta_a vbmeta_b \
@@ -632,10 +633,6 @@ for NAME in \
     vbmeta_vendor_a vbmeta_vendor_b \
     nvdata nvcfg seccfg proinfo nvram logo
 do
-    SRC_CANDIDATE="$(find "$RL_DIR" -maxdepth 2 -type f \( -iname "${NAME}.bin" -o -iname "${NAME}.img" -o -iname "${NAME}" \) 2>/dev/null | head -n 1)"
-    if [ -n "$SRC_CANDIDATE" ] && [ -s "$SRC_CANDIDATE" ]; then
-        cp -f "$SRC_CANDIDATE" "$BACKUP/$NAME.bin"
-    fi
     [ -s "$BACKUP/$NAME.bin" ] || die "Backup missing: $NAME.bin"
 done
 
