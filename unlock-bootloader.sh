@@ -1,27 +1,26 @@
 
 #!/usr/bin/env sh
 # ==========================================================
-# COSMIC TEAM v3.0.14
+# COSMIC TEAM v3.0.15
 # Moto E22 / E22i - borag / borago
 #
 # MTKCLIENT + PROINFO PATCHER + FASTBOOT + TWRP
 # POSIX SH COMPATIBLE
 #
 # CHANGELOG
-# v3.0.12 - Persistent banner and terminal interface.
-# v3.0.13 - Removed AWK from MTKClient FIFO filtering.
-# v3.0.14 - Fixed Fastboot command substitution crash.
-#           Added independent live operation/progress lines.
-#           Added CR/LF progress stream processing.
-#           Improved backup filename validation.
-#           Improved path handling and logging.
-#           Added terminal size handling.
-#           Improved cleanup and error handling.
+# v3.0.15 - Automatic Fastboot detection; no ENTER required.
+#           Fastboot messages remain visible while waiting.
+#           Explicit serial selection for Fastboot operations.
+#           Removed image model/name validation.
+#           Automatic image discovery without ENTER.
+#           MTK progress duplicate suppression.
+#           Improved progress display and CR/LF handling.
+#           Preserved destructive-operation confirmations.
 # ==========================================================
 
 set -u
 
-VERSION="3.0.14"
+VERSION="3.0.15"
 
 REPO="https://github.com/bkerler/mtkclient.git"
 DA_URL="https://github.com/elmendezz/Cosmic-BoragX/releases/download/da-v1/DA_BORAG.bin"
@@ -119,7 +118,6 @@ done
 
 ALT_ACTIVE=0
 
-HEADER_ROWS=5
 OPERATION_ROW=6
 PROGRESS_ROW=7
 SCROLL_START=8
@@ -201,7 +199,6 @@ draw_banner() {
     done
 
     printf '\0337'
-
     printf '\033[1;1H\033[2K'
     printf '%s%s┌%s┐%s\n' "$CYAN" "$BOLD" "$RULE" "$RESET"
 
@@ -225,8 +222,20 @@ draw_banner() {
 }
 
 # ----------------------------------------------------------
-# SCREEN
+# LIVE LINES
 # ----------------------------------------------------------
+
+draw_live_lines() {
+    [ -t 1 ] || return 0
+
+    printf '\033[%d;1H\033[2K' "$OPERATION_ROW"
+    printf '%s[OPERATION]%s %s' "$CYAN" "$RESET" "$OPERATION_LINE"
+
+    printf '\033[%d;1H\033[2K' "$PROGRESS_ROW"
+    printf '%s[PROGRESS]%s %s' "$GREEN" "$RESET" "$PROGRESS_LINE"
+
+    printf '\033[%d;1H' "$SCROLL_START"
+}
 
 enter_alt_screen() {
     [ -t 1 ] || return 0
@@ -251,18 +260,6 @@ leave_alt_screen() {
     fi
 }
 
-draw_live_lines() {
-    [ -t 1 ] || return 0
-
-    printf '\033[%d;1H\033[2K' "$OPERATION_ROW"
-    printf '%s[MTK]%s %s' "$CYAN" "$RESET" "$OPERATION_LINE"
-
-    printf '\033[%d;1H\033[2K' "$PROGRESS_ROW"
-    printf '%s[PROGRESS]%s %s' "$GREEN" "$RESET" "$PROGRESS_LINE"
-
-    printf '\033[%d;1H' "$SCROLL_START"
-}
-
 set_status() {
     STATUS_LINE=$(clean_text "$*")
     draw_banner
@@ -274,7 +271,7 @@ set_operation() {
     [ -t 1 ] || return 0
 
     printf '\033[%d;1H\033[2K' "$OPERATION_ROW"
-    printf '%s[MTK]%s %s' "$CYAN" "$RESET" "$OPERATION_LINE"
+    printf '%s[OPERATION]%s %s' "$CYAN" "$RESET" "$OPERATION_LINE"
 }
 
 set_progress() {
@@ -288,7 +285,6 @@ set_progress() {
 
 line_status() {
     [ -t 1 ] || return 0
-
     printf '\033[%d;1H\033[2K%s' "$SCROLL_START" "$*"
 }
 
@@ -322,16 +318,15 @@ msg() {
     if [ "$LANGUAGE" = es ]; then
         case "$KEY" in
             place_imgs) echo "Coloca las imágenes en:" ;;
-            press_enter_imgs) echo "Presiona ENTER cuando estén listas..." ;;
+            waiting_imgs) echo "Buscando imágenes automáticamente..." ;;
             usb) echo "Conecta el teléfono APAGADO manteniendo botones para BROM..." ;;
             warn_patch) echo "Se escribirá proinfo_patched.bin en el teléfono." ;;
             ask_patch) echo "Escribe PATCH para continuar: " ;;
-            warn_unlock) echo "Modificar SECCFG puede provocar un factory reset." ;;
+            warn_unlock) echo "Modificar SECCFG puede provocar un factory reset y borrar datos." ;;
             ask_unlock) echo "Escribe UNLOCK para continuar: " ;;
-            fastboot_guide) echo "Desconecta USB y mantén Vol+ y Power hasta Fastboot." ;;
-            fastboot_ready) echo "Presiona ENTER cuando estés listo..." ;;
-            fastboot) echo "Esperando Fastboot..." ;;
-            warn_lk) echo "Comprueba que CosmicLK corresponde a borag/borago." ;;
+            fastboot_guide) echo "Entra en Fastboot con Vol+ y Power. La detección es automática." ;;
+            fastboot) echo "Esperando dispositivo Fastboot..." ;;
+            warn_lk) echo "Se flasheará CosmicLK en la partición lk_a." ;;
             ask_lk) echo "Escribe FLASH para continuar: " ;;
             warn_twrp) echo "Se reemplazará boot_a por TWRP." ;;
             ask_twrp) echo "Escribe TWRP para continuar: " ;;
@@ -343,16 +338,15 @@ msg() {
     else
         case "$KEY" in
             place_imgs) echo "Place the images inside:" ;;
-            press_enter_imgs) echo "Press ENTER once images are ready..." ;;
+            waiting_imgs) echo "Automatically searching for images..." ;;
             usb) echo "Connect POWERED-OFF phone holding buttons for BROM..." ;;
             warn_patch) echo "proinfo_patched.bin will be written to the phone." ;;
             ask_patch) echo "Type PATCH to continue: " ;;
-            warn_unlock) echo "Modifying SECCFG may trigger a factory reset." ;;
+            warn_unlock) echo "Modifying SECCFG may trigger a factory reset and erase data." ;;
             ask_unlock) echo "Type UNLOCK to continue: " ;;
-            fastboot_guide) echo "Unplug USB and hold Vol Up + Power for Fastboot." ;;
-            fastboot_ready) echo "Press ENTER once ready..." ;;
-            fastboot) echo "Waiting for Fastboot..." ;;
-            warn_lk) echo "Verify CosmicLK matches borag/borago." ;;
+            fastboot_guide) echo "Enter Fastboot using Vol Up + Power. Detection is automatic." ;;
+            fastboot) echo "Waiting for Fastboot device..." ;;
+            warn_lk) echo "CosmicLK will be flashed to lk_a." ;;
             ask_lk) echo "Type FLASH to continue: " ;;
             warn_twrp) echo "boot_a will be replaced with TWRP." ;;
             ask_twrp) echo "Type TWRP to continue: " ;;
@@ -517,11 +511,6 @@ run_step() {
 
 # ----------------------------------------------------------
 # MTKCLIENT STREAM READER
-#
-# Handles both CR and LF progress output.
-# A single reader writes the full log.
-# Progress is displayed on row 7.
-# Operations are displayed on row 6.
 # ----------------------------------------------------------
 
 run_filtered_mtk() {
@@ -538,22 +527,29 @@ run_filtered_mtk() {
     : > "$STEP_LOG"
 
     (
-        # Convert carriage returns to line delimiters.
-        # This supports Python progress bars using \r.
+        LAST_PROGRESS=''
+
         tr '\r' '\n' < "$RAW_FIFO" |
         while IFS= read -r RAW_LINE || [ -n "${RAW_LINE:-}" ]; do
 
-            # Preserve every received line.
             printf '%s\n' "$RAW_LINE" >> "$STEP_LOG"
 
-            CLEAN_LINE=$(printf '%s' "$RAW_LINE" | tr -d '\r')
+            # Ignore empty lines generated by CR/LF combinations.
+            [ -n "$RAW_LINE" ] || continue
+
+            # Remove terminal escape sequences from display text.
+            CLEAN_LINE=$(printf '%s' "$RAW_LINE" |
+                sed -E 's/\x1B\[[0-9;?]*[ -\/]*[@-~]//g')
 
             [ -n "$CLEAN_LINE" ] || continue
 
             case "$CLEAN_LINE" in
-
                 Progress:*|*' Progress:'*)
-                    set_progress "$CLEAN_LINE"
+                    # Suppress identical consecutive progress updates.
+                    if [ "$CLEAN_LINE" != "$LAST_PROGRESS" ]; then
+                        set_progress "$CLEAN_LINE"
+                        LAST_PROGRESS="$CLEAN_LINE"
+                    fi
                     continue
                     ;;
 
@@ -609,7 +605,7 @@ run_filtered_mtk() {
                     continue
                     ;;
 
-                *'Dumping'*|*'Reading'*|*'Writing'*|*'Wrote'*|*'Read'*)
+                *'Dumping'*|*'Reading'*|*'Writing'*|*'Wrote'*)
                     set_operation "$CLEAN_LINE"
                     continue
                     ;;
@@ -647,11 +643,9 @@ run_filtered_mtk() {
 
     READER_PID=$!
 
-    # MTKClient is the only writer.
     "$@" > "$RAW_FIFO" 2>&1
     CMD_RC=$?
 
-    # Wait for the reader to consume all buffered output.
     wait "$READER_PID" 2>/dev/null || true
     READER_PID=''
 
@@ -681,12 +675,10 @@ run_mtk_step() {
         if [ "$VERBOSE" -eq 1 ]; then
             "$@" >> "$STEP_LOG" 2>&1
             RC=$?
-
             cat "$STEP_LOG" >> "$LOG"
         else
             run_filtered_mtk "$@"
             RC=$?
-
             cat "$STEP_LOG" >> "$LOG"
         fi
 
@@ -702,61 +694,26 @@ run_mtk_step() {
         set_progress "Attempt: $ATTEMPT"
 
         ATTEMPT=$((ATTEMPT + 1))
-
         sleep 0.5
     done
 }
 
 # ----------------------------------------------------------
-# FASTBOOT JOKES
-# ----------------------------------------------------------
-
-random_fastboot_joke() {
-    N_MOD=$(($(date +%s) % 5))
-
-    if [ "$LANGUAGE" = es ]; then
-        case "$N_MOD" in
-            0) echo "¿Ya te dio bootloop o todavía ni empieza?" ;;
-            1) echo "¡Felicidades, Motoputa E22!" ;;
-            2) echo "¿Sí apretaste Vol+ y Power?" ;;
-            3) echo "Fastboot jugando a las escondidas..." ;;
-            *) echo "Si huele a quemado no era el script..." ;;
-        esac
-    else
-        case "$N_MOD" in
-            0) echo "You are in a bootloop now!" ;;
-            1) echo "Great! Motoputa E22!" ;;
-            2) echo "Hold Vol Up + Power!" ;;
-            3) echo "Fastboot is taking a coffee break..." ;;
-            *) echo "Still waiting for Fastboot..." ;;
-        esac
-    fi
-}
-
-# ----------------------------------------------------------
 # FASTBOOT DETECTION
-#
-# IMPORTANT:
-# Do not use:
-# FB=$(wait_fastboot_forever ...)
-#
-# Command substitution creates a subshell and captures
-# terminal animation output. FASTBOOT_SERIAL is global.
 # ----------------------------------------------------------
 
 FASTBOOT_SERIAL=''
 
 wait_fastboot_forever() {
     LABEL="$1"
-    N=0
+    ELAPSED=0
     FASTBOOT_SERIAL=''
 
     set_operation "$LABEL"
-    set_progress "Waiting for Fastboot device..."
+    set_progress "Searching for Fastboot device..."
 
     while true; do
-
-        FB_OUTPUT=$(fastboot devices 2>/dev/null)
+        FB_OUTPUT=$(fastboot devices 2>/dev/null || true)
 
         FB_SERIAL=$(printf '%s\n' "$FB_OUTPUT" |
             sed -n '1{s/[[:space:]].*$//; /^$/d; p;}')
@@ -764,29 +721,20 @@ wait_fastboot_forever() {
         if [ -n "$FB_SERIAL" ]; then
             FASTBOOT_SERIAL="$FB_SERIAL"
 
-            set_operation "Fastboot connected: $FASTBOOT_SERIAL"
-            set_progress "Device detected successfully."
+            set_operation "FASTBOOT CONNECTED: $FASTBOOT_SERIAL"
+            set_progress "Device detected - continuing automatically."
 
             return 0
         fi
 
-        if [ $((N % 8)) -eq 0 ]; then
-            JOKE=$(random_fastboot_joke)
-            set_operation "$JOKE"
-        else
-            set_operation "$LABEL: ${N}s"
-        fi
-
-        set_progress "Searching for Fastboot device..."
+        # Persistent operation message; only elapsed time changes.
+        set_operation "$LABEL"
+        set_progress "Elapsed: ${ELAPSED}s | Waiting for device..."
 
         sleep 1
-        N=$((N + 1))
+        ELAPSED=$((ELAPSED + 1))
     done
 }
-
-# ----------------------------------------------------------
-# FASTBOOT DEVICE VALIDATION
-# ----------------------------------------------------------
 
 require_fastboot() {
     FASTBOOT_SERIAL=''
@@ -795,7 +743,7 @@ require_fastboot() {
 
     [ -n "$FASTBOOT_SERIAL" ] || die "Fastboot serial unavailable."
 
-    ok "Fastboot: $FASTBOOT_SERIAL"
+    ok "Fastboot device detected: $FASTBOOT_SERIAL"
 }
 
 # ----------------------------------------------------------
@@ -846,20 +794,21 @@ select_image() {
     printf '%s\n' "$IMAGE_RESULTS"
 }
 
-TWRP_FOUND=$(find_twrp)
-LK_FOUND=$(find_lk)
-
-if [ -z "$TWRP_FOUND" ] || [ -z "$LK_FOUND" ]; then
-    warn "$(msg place_imgs) $COSMIC"
-
-    printf '\033[%d;1H\033[2K%s ' \
-        "$SCROLL_START" "$(msg press_enter_imgs)"
-
-    read -r _ || true
-
+# Wait automatically for images. No ENTER required.
+while true; do
     TWRP_FOUND=$(find_twrp)
     LK_FOUND=$(find_lk)
-fi
+
+    if [ -n "$TWRP_FOUND" ] && [ -n "$LK_FOUND" ]; then
+        break
+    fi
+
+    set_status "WAITING FOR IMAGES"
+    set_operation "$(msg waiting_imgs)"
+    set_progress "$COSMIC"
+
+    sleep 2
+done
 
 TWRP_IMG=$(select_image TWRP "$TWRP_FOUND")
 LK_IMG=$(select_image CosmicLK "$LK_FOUND")
@@ -867,37 +816,18 @@ LK_IMG=$(select_image CosmicLK "$LK_FOUND")
 [ -s "$TWRP_IMG" ] || die "TWRP image is empty."
 [ -s "$LK_IMG" ] || die "CosmicLK image is empty."
 
-ok "TWRP: $(basename "$TWRP_IMG")"
-ok "CosmicLK: $(basename "$LK_IMG")"
+# No borag/borago filename or model validation.
+ok "TWRP image found: $(basename "$TWRP_IMG")"
+ok "CosmicLK image found: $(basename "$LK_IMG")"
 
 # ----------------------------------------------------------
-# BACKUP DIRECTORY VALIDATION
+# BACKUP DIRECTORY
 # ----------------------------------------------------------
 
 mkdir -p "$BACKUP" || die "Cannot create backup directory."
 
 BACKUP=$(cd "$BACKUP" && pwd -P) ||
     die "Cannot resolve backup directory."
-
-# Never rename or shorten backup filenames.
-# Use absolute paths for MTKClient.
-
-PARTITION_NAMES="
-boot_a
-boot_b
-vbmeta_a
-vbmeta_b
-vbmeta_system_a
-vbmeta_system_b
-vbmeta_vendor_a
-vbmeta_vendor_b
-nvdata
-nvcfg
-seccfg
-proinfo
-nvram
-logo
-"
 
 PARTITIONS="boot_a,boot_b,vbmeta_a,vbmeta_b,vbmeta_system_a,vbmeta_system_b,vbmeta_vendor_a,vbmeta_vendor_b,nvdata,nvcfg,seccfg,proinfo,nvram,logo"
 
@@ -1015,7 +945,6 @@ do
     fi
 
     BACKUP_COUNT=$((BACKUP_COUNT + 1))
-
     SIZE=$(wc -c < "$FILE" | tr -d ' ')
 
     line_status "${GREEN}[BACKUP ${BACKUP_COUNT}/14]${RESET} ${NAME}.bin (${SIZE} bytes)"
@@ -1109,17 +1038,12 @@ run_mtk_step "Unlocking SECCFG" \
     --loader="$MTK/DA_BORAG.bin"
 
 # ----------------------------------------------------------
-# ENTER FASTBOOT
+# ENTER FASTBOOT AUTOMATICALLY
 # ----------------------------------------------------------
 
 warn "$(msg fastboot_guide)"
 
-if [ -t 0 ]; then
-    printf '\033[%d;1H\033[2K%s' \
-        "$SCROLL_START" "$(msg fastboot_ready)"
-    read -r _ || true
-fi
-
+# No ENTER prompt here. The script waits until Fastboot appears.
 require_fastboot
 
 # ----------------------------------------------------------
@@ -1132,15 +1056,17 @@ prompt_confirm \
     "FLASH"
 
 run_step "Flashing CosmicLK" \
-    fastboot flash lk_a "$LK_IMG"
+    fastboot -s "$FASTBOOT_SERIAL" flash lk_a "$LK_IMG"
 
 # ----------------------------------------------------------
 # REBOOT BOOTLOADER
 # ----------------------------------------------------------
 
 run_step "Rebooting bootloader" \
-    fastboot reboot bootloader
+    fastboot -s "$FASTBOOT_SERIAL" reboot bootloader
 
+# Wait for the device to disconnect and return to Fastboot.
+FASTBOOT_SERIAL=''
 require_fastboot
 
 # ----------------------------------------------------------
@@ -1153,7 +1079,7 @@ prompt_confirm \
     "TWRP"
 
 run_step "Flashing TWRP" \
-    fastboot flash boot_a "$TWRP_IMG"
+    fastboot -s "$FASTBOOT_SERIAL" flash boot_a "$TWRP_IMG"
 
 # ----------------------------------------------------------
 # FINISH
