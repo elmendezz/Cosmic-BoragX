@@ -1,13 +1,14 @@
 
-#!/bin/sh
+#!/usr/bin/env bash
 # ==========================================================
-# Cosmic Team | Moto E22 / E22i | borag / borago
-# Bootloader Unlock - v1.5.0
+# COSMIC TEAM v3.0.0
+# Moto E22 / E22i - borag / borago
+# Integrated MTKClient + PROINFO patcher
 # ==========================================================
 
 set -u
 
-VERSION="1.5.0"
+VERSION="3.0.0"
 REPO="https://github.com/bkerler/mtkclient.git"
 DA_URL="https://github.com/elmendezz/Cosmic-BoragX/releases/download/da-v1/DA_BORAG.bin"
 
@@ -15,10 +16,16 @@ COSMIC="${COSMIC_WORK_DIR:-$HOME/Cosmic}"
 BACKUP="$COSMIC/backup"
 MTK="$COSMIC/mtkclient"
 LOG="$COSMIC/unlock-bootloader.log"
+STEP_LOG="$COSMIC/step.log"
 
 VERBOSE=0
-LANGUAGE="${LANG:-en}"
-case "$LANGUAGE" in es*|ES*) LANGUAGE=es ;; *) LANGUAGE=en ;; esac
+LANGUAGE="en"
+RAW_LANG="${LC_ALL:-${LC_MESSAGES:-${LANG:-en_US}}}"
+
+case "$RAW_LANG" in
+    es*|ES*) LANGUAGE=es ;;
+    *) LANGUAGE=en ;;
+esac
 
 GREEN=''
 RED=''
@@ -27,74 +34,29 @@ CYAN=''
 RESET=''
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
-    GREEN="$(printf '\033[32m')"
-    RED="$(printf '\033[31m')"
-    YELLOW="$(printf '\033[33m')"
-    CYAN="$(printf '\033[36m')"
-    RESET="$(printf '\033[0m')"
+    GREEN=$'\033[32m'
+    RED=$'\033[31m'
+    YELLOW=$'\033[33m'
+    CYAN=$'\033[36m'
+    RESET=$'\033[0m'
 fi
 
-ok()   { printf '%s[OK]%s %s\n' "$GREEN" "$RESET" "$*"; }
-info() { printf '%s[*]%s %s\n' "$CYAN" "$RESET" "$*"; }
-warn() { printf '%s[!]%s %s\n' "$YELLOW" "$RESET" "$*"; }
-fail() { printf '%s[ERROR]%s %s\n' "$RED" "$RESET" "$*" >&2; }
-
-tr() {
-    if [ "$LANGUAGE" = es ]; then
-        case "$1" in
-            banner) echo "Cosmic Team | Desbloqueo Moto E22 / E22i" ;;
-            setup) echo "Preparando entorno Cosmic..." ;;
-            apt) echo "Instalando dependencias..." ;;
-            mtk) echo "Preparando mtkclient..." ;;
-            da) echo "Descargando DA_BORAG.bin..." ;;
-            images) echo "Buscando imágenes de Cosmic..." ;;
-            usb) echo "Conecta el teléfono APAGADO en modo BROM." ;;
-            detect) echo "Esperando dispositivo MediaTek..." ;;
-            backup) echo "Respaldando particiones seleccionadas..." ;;
-            patch) echo "Aplicando parche a proinfo..." ;;
-            flashpro) echo "Escribiendo proinfo parcheado..." ;;
-            unlock) echo "Desbloqueando seccfg..." ;;
-            fastboot) echo "Esperando dispositivo Fastboot..." ;;
-            lk) echo "Flasheando CosmicLK..." ;;
-            twrp) echo "Flasheando TWRP..." ;;
-            done) echo "Proceso completado." ;;
-            *) echo "$1" ;;
-        esac
-    else
-        case "$1" in
-            banner) echo "Cosmic Team | Moto E22 / E22i Bootloader Unlock" ;;
-            setup) echo "Preparing Cosmic environment..." ;;
-            apt) echo "Installing dependencies..." ;;
-            mtk) echo "Preparing mtkclient..." ;;
-            da) echo "Downloading DA_BORAG.bin..." ;;
-            images) echo "Searching Cosmic images..." ;;
-            usb) echo "Connect the POWERED-OFF phone in BROM mode." ;;
-            detect) echo "Waiting for MediaTek device..." ;;
-            backup) echo "Backing up selected partitions..." ;;
-            patch) echo "Patching proinfo..." ;;
-            flashpro) echo "Writing patched proinfo..." ;;
-            unlock) echo "Unlocking seccfg..." ;;
-            fastboot) echo "Waiting for Fastboot device..." ;;
-            lk) echo "Flashing CosmicLK..." ;;
-            twrp) echo "Flashing TWRP..." ;;
-            done) echo "Process completed." ;;
-            *) echo "$1" ;;
-        esac
-    fi
-}
+# ----------------------------------------------------------
+# Arguments
+# ----------------------------------------------------------
 
 usage() {
     cat <<'EOF'
-Cosmic Team v1.5.0
+COSMIC TEAM v3.0.0
 
 Usage:
-  sh unlock-bootloader.sh [-verbose] [-lang=es|en]
+  ./unlock-bootloader.sh [-verbose] [-lang=es|en]
 
 Options:
-  -verbose     Show complete live command output.
-  -lang=es     Spanish interface.
-  -lang=en     English interface.
-  -h           Show help.
+  -verbose       Complete live output.
+  -lang=es       Spanish.
+  -lang=en       English.
+  -h, --help     Help.
 EOF
 }
 
@@ -114,8 +76,7 @@ while [ "$#" -gt 0 ]; do
             exit 0
             ;;
         *)
-            fail "Unknown option: $1"
-            usage
+            echo "Unknown argument: $1"
             exit 2
             ;;
     esac
@@ -123,43 +84,113 @@ while [ "$#" -gt 0 ]; do
 done
 
 # ----------------------------------------------------------
-# New terminal launcher
+# Language
 # ----------------------------------------------------------
 
-SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
+msg() {
+    KEY="$1"
+
+    if [ "$LANGUAGE" = es ]; then
+        case "$KEY" in
+            banner) echo "Cosmic Team - Desbloqueo Moto E22 / E22i" ;;
+            setup) echo "Preparando Cosmic..." ;;
+            images) echo "Buscando imágenes..." ;;
+            apt) echo "Instalando dependencias..." ;;
+            mtk) echo "Preparando mtkclient..." ;;
+            da) echo "Descargando DA..." ;;
+            usb) echo "Conecta el teléfono APAGADO en modo BROM." ;;
+            detect) echo "Detectando dispositivo MediaTek..." ;;
+            backup) echo "Respaldando particiones seleccionadas..." ;;
+            patch) echo "Parcheando proinfo..." ;;
+            write) echo "Escribiendo proinfo..." ;;
+            unlock) echo "Desbloqueando seccfg..." ;;
+            fastboot) echo "Esperando Fastboot..." ;;
+            lk) echo "Flasheando CosmicLK..." ;;
+            twrp) echo "Flasheando TWRP..." ;;
+            done) echo "Proceso terminado correctamente." ;;
+        esac
+    else
+        case "$KEY" in
+            banner) echo "Cosmic Team - Moto E22 / E22i Bootloader Unlock" ;;
+            setup) echo "Preparing Cosmic..." ;;
+            images) echo "Searching images..." ;;
+            apt) echo "Installing dependencies..." ;;
+            mtk) echo "Preparing mtkclient..." ;;
+            da) echo "Downloading DA..." ;;
+            usb) echo "Connect the POWERED-OFF phone in BROM mode." ;;
+            detect) echo "Detecting MediaTek device..." ;;
+            backup) echo "Backing up selected partitions..." ;;
+            patch) echo "Patching proinfo..." ;;
+            write) echo "Writing proinfo..." ;;
+            unlock) echo "Unlocking seccfg..." ;;
+            fastboot) echo "Waiting for Fastboot..." ;;
+            lk) echo "Flashing CosmicLK..." ;;
+            twrp) echo "Flashing TWRP..." ;;
+            done) echo "Process completed successfully." ;;
+        esac
+    fi
+}
+
+ok() {
+    printf '%s[OK]%s %s\n' "$GREEN" "$RESET" "$*"
+}
+
+info() {
+    printf '%s[*]%s %s\n' "$CYAN" "$RESET" "$*"
+}
+
+warn() {
+    printf '%s[!]%s %s\n' "$YELLOW" "$RESET" "$*"
+}
+
+fail() {
+    printf '%s[ERROR]%s %s\n' "$RED" "$RESET" "$*" >&2
+}
+
+# ----------------------------------------------------------
+# Terminal launcher
+# ----------------------------------------------------------
+
+SELF="$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || printf '%s' "$0")"
 
 launch_terminal() {
     [ "${COSMIC_IN_NEW_TERM:-0}" = 1 ] && return 1
     [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 1
 
     if command -v x-terminal-emulator >/dev/null 2>&1; then
-        x-terminal-emulator -e sh -c \
-            'export COSMIC_IN_NEW_TERM=1; exec sh "$@"' \
-            sh "$SELF" "$@" >/dev/null 2>&1 &
+        x-terminal-emulator -e \
+            bash -c 'export COSMIC_IN_NEW_TERM=1; exec bash "$@"' \
+            bash "$SELF" "$@" >/dev/null 2>&1 &
         return 0
 
     elif command -v gnome-terminal >/dev/null 2>&1; then
         gnome-terminal --title="Cosmic Team" -- \
-            sh -c 'export COSMIC_IN_NEW_TERM=1; exec sh "$@"' \
-            sh "$SELF" "$@" >/dev/null 2>&1 &
+            bash -c 'export COSMIC_IN_NEW_TERM=1; exec bash "$@"' \
+            bash "$SELF" "$@" >/dev/null 2>&1 &
         return 0
 
     elif command -v xfce4-terminal >/dev/null 2>&1; then
-        xfce4-terminal --hold -e \
-            "sh -c 'export COSMIC_IN_NEW_TERM=1; exec sh \"\$@\"' sh \"$SELF\" $(printf '%s' "$*")" \
-            >/dev/null 2>&1 &
+        xfce4-terminal --hold --execute \
+            bash -c 'export COSMIC_IN_NEW_TERM=1; exec bash "$@"' \
+            bash "$SELF" "$@" >/dev/null 2>&1 &
+        return 0
+
+    elif command -v mate-terminal >/dev/null 2>&1; then
+        mate-terminal -- \
+            bash -c 'export COSMIC_IN_NEW_TERM=1; exec bash "$@"' \
+            bash "$SELF" "$@" >/dev/null 2>&1 &
         return 0
 
     elif command -v konsole >/dev/null 2>&1; then
-        konsole --separate -e sh -c \
-            'export COSMIC_IN_NEW_TERM=1; exec sh "$@"' \
-            sh "$SELF" "$@" >/dev/null 2>&1 &
+        konsole --separate -e \
+            bash -c 'export COSMIC_IN_NEW_TERM=1; exec bash "$@"' \
+            bash "$SELF" "$@" >/dev/null 2>&1 &
         return 0
 
     elif command -v xterm >/dev/null 2>&1; then
-        xterm -T "Cosmic Team" -e sh -c \
-            'export COSMIC_IN_NEW_TERM=1; exec sh "$@"' \
-            sh "$SELF" "$@" >/dev/null 2>&1 &
+        xterm -T "Cosmic Team" -e \
+            bash -c 'export COSMIC_IN_NEW_TERM=1; exec bash "$@"' \
+            bash "$SELF" "$@" >/dev/null 2>&1 &
         return 0
     fi
 
@@ -175,34 +206,33 @@ fi
 clear 2>/dev/null || true
 
 # ----------------------------------------------------------
-# Error handling
+# Directories
 # ----------------------------------------------------------
 
-STEP_LOG="$COSMIC/step.log"
-mkdir -p "$COSMIC" 2>/dev/null || true
+mkdir -p "$COSMIC" "$BACKUP" "$MTK" || exit 1
 
-cleanup() {
-    if [ -n "${TAIL_PID:-}" ]; then
-        kill "$TAIL_PID" 2>/dev/null || true
-    fi
-}
-trap cleanup EXIT INT TERM
+touch "$LOG"
+touch "$STEP_LOG"
+
+# ----------------------------------------------------------
+# Error handler
+# ----------------------------------------------------------
 
 die() {
     fail "$*"
     echo
     warn "Log: $LOG"
-    warn "No se continuará con las siguientes operaciones."
-    echo
+    warn "No se continuarán las operaciones."
+
     if [ -t 0 ]; then
-        printf 'Presiona ENTER para salir...'
-        read -r _ || true
+        read -r -p "Presiona ENTER para salir..." _ || true
     fi
+
     exit 1
 }
 
 # ----------------------------------------------------------
-# Live execution with quiet mode / verbose mode
+# Quiet / verbose live command runner
 # ----------------------------------------------------------
 
 run_step() {
@@ -216,73 +246,78 @@ run_step() {
     "$@" >"$STEP_LOG" 2>&1 &
     CMD_PID=$!
 
-    TAIL_PID=""
-
     if [ "$VERBOSE" -eq 1 ]; then
         tail -n 0 -f "$STEP_LOG" &
         TAIL_PID=$!
-    else
-        SPINNER='|/-\'
-        I=0
 
-        while kill -0 "$CMD_PID" 2>/dev/null; do
-            CHAR=$(printf '%s' "$SPINNER" | cut -c $((I % 4 + 1)))
-            printf '\r%s[%s]%s ' "$CYAN" "$CHAR" "$RESET"
-            sleep 0.15
-            I=$((I + 1))
-        done
-    fi
-
-    if wait "$CMD_PID"; then
-        RC=0
-    else
+        wait "$CMD_PID"
         RC=$?
-    fi
 
-    if [ -n "$TAIL_PID" ]; then
         kill "$TAIL_PID" 2>/dev/null || true
         wait "$TAIL_PID" 2>/dev/null || true
-        TAIL_PID=""
+    else
+        (
+            SPINNER='|/-\'
+            I=0
+
+            while kill -0 "$CMD_PID" 2>/dev/null; do
+                CHAR="${SPINNER:$((I % 4)):1}"
+                printf '\r%s[%s]%s' "$CYAN" "$CHAR" "$RESET"
+                sleep 0.15
+                I=$((I + 1))
+            done
+        ) &
+        SPINNER_PID=$!
+
+        wait "$CMD_PID"
+        RC=$?
+
+        kill "$SPINNER_PID" 2>/dev/null || true
+        wait "$SPINNER_PID" 2>/dev/null || true
+
+        printf '\r\033[K'
     fi
 
     cat "$STEP_LOG" >> "$LOG"
 
     if [ "$RC" -ne 0 ]; then
-        printf '\n'
-        fail "$LABEL (exit code $RC)"
-        echo "---- Últimas líneas del error ----"
+        fail "$LABEL (exit $RC)"
+        echo "----- ERROR -----"
         tail -n 35 "$STEP_LOG"
-        die "Operación interrumpida."
-    fi
-
-    if [ "$VERBOSE" -eq 0 ]; then
-        printf '\r\033[K'
+        die "Operación cancelada."
     fi
 
     ok "$LABEL"
 }
 
 # ----------------------------------------------------------
-# Environment
+# Header
 # ----------------------------------------------------------
 
-msg="$(tr banner)"
-printf '%s\n' "$msg"
-printf '%s\n' "Version: $VERSION"
 echo
+printf '%s\n' "$CYAN"
+echo "  ============================================"
+echo "       COSMIC TEAM v$VERSION"
+echo "       MOTO E22 / E22i"
+echo "  ============================================"
+printf '%s\n' "$RESET"
 
-tr setup
-mkdir -p "$COSMIC" "$BACKUP" "$MTK" || die "Cannot create directories."
+msg setup
+ok "$COSMIC"
 
-touch "$LOG"
+if [ "$VERBOSE" -eq 1 ]; then
+    warn "VERBOSE ACTIVADO"
+else
+    info "Modo silencioso. Usa -verbose para ver todos los logs."
+fi
 
 # ----------------------------------------------------------
-# Locate images BEFORE any device modifications
+# Images
 # ----------------------------------------------------------
 
-tr images
+msg images
 
-find_images() {
+find_twrp() {
     find "$COSMIC" -maxdepth 1 -type f -iname '*twrp*.img' -print
 }
 
@@ -291,72 +326,81 @@ find_lk() {
 }
 
 select_image() {
-    KIND="$1"
-    FOUND="$2"
-    COUNT=$(printf '%s\n' "$FOUND" | awk 'NF {n++} END {print n+0}')
+    NAME="$1"
+    RESULT="$2"
 
-    if [ "$COUNT" -eq 0 ]; then
-        die "No se encontró $KIND en $COSMIC"
-    fi
+    COUNT="$(printf '%s\n' "$RESULT" | awk 'NF {n++} END {print n+0}')"
 
-    if [ "$COUNT" -gt 1 ]; then
-        fail "Hay varias imágenes $KIND:"
-        printf '%s\n' "$FOUND"
-        die "Deja solamente una imagen válida."
-    fi
+    [ "$COUNT" -gt 0 ] || die "No se encontró $NAME en $COSMIC"
 
-    printf '%s\n' "$FOUND"
+    [ "$COUNT" -eq 1 ] || {
+        printf '%s\n' "$RESULT"
+        die "Hay varias imágenes $NAME. Deja solamente una."
+    }
+
+    printf '%s\n' "$RESULT"
 }
 
-TWRP_FOUND="$(find_images)"
+TWRP_FOUND="$(find_twrp)"
 LK_FOUND="$(find_lk)"
 
 if [ -z "$TWRP_FOUND" ] || [ -z "$LK_FOUND" ]; then
     echo
-    warn "Coloca las imágenes dentro de:"
-    echo "  $COSMIC"
+    warn "Coloca las imágenes en:"
+    echo "$COSMIC"
     echo
     echo "Ejemplos:"
-    echo "  CosmicLK.img"
-    echo "  twrp-cosmicteam.img"
+    echo "  TWRP-3.7.0.img"
+    echo "  CosmicLK_V1.img"
     echo
-    printf 'Presiona ENTER cuando estén colocadas...'
-    read -r _ </dev/tty || die "No hay terminal interactiva."
+    read -r -p "Presiona ENTER cuando estén listas..." _
 
-    TWRP_FOUND="$(find_images)"
+    TWRP_FOUND="$(find_twrp)"
     LK_FOUND="$(find_lk)"
 fi
 
 TWRP_IMG="$(select_image TWRP "$TWRP_FOUND")"
 LK_IMG="$(select_image CosmicLK "$LK_FOUND")"
 
-[ -s "$TWRP_IMG" ] || die "TWRP está vacío."
-[ -s "$LK_IMG" ] || die "CosmicLK está vacío."
+[ -s "$TWRP_IMG" ] || die "TWRP vacío."
+[ -s "$LK_IMG" ] || die "CosmicLK vacío."
 
 ok "TWRP: $(basename "$TWRP_IMG")"
 ok "LK: $(basename "$LK_IMG")"
 
 # ----------------------------------------------------------
-# APT dependencies (quiet)
+# APT
 # ----------------------------------------------------------
 
-tr apt
+msg apt
 
 export DEBIAN_FRONTEND=noninteractive
 
 run_step "APT update" sudo apt-get update -qq
 
 run_step "APT dependencies" sudo apt-get install -y -qq \
-    git python3 python3-usb python3-serial \
-    python3-pycryptodome python3-colorama \
-    python3-requests python3-elftools \
-    curl android-tools-fastboot udev usbutils
+    git \
+    python3 \
+    python3-usb \
+    python3-serial \
+    python3-pycryptodome \
+    python3-colorama \
+    python3-requests \
+    python3-pyelftools \
+    curl \
+    android-tools-fastboot \
+    libusb-1.0-0 \
+    libusb-1.0-0-dev \
+    udev \
+    usbutils
 
 # ----------------------------------------------------------
-# mtkclient
+# MTKCLIENT
 # ----------------------------------------------------------
 
-tr mtk
+msg mtk
+
+export GIT_TERMINAL_PROMPT=0
 
 if [ -d "$MTK/.git" ]; then
     run_step "Updating mtkclient" \
@@ -367,22 +411,28 @@ else
         git clone --depth=1 -q "$REPO" "$MTK"
 fi
 
+[ -s "$MTK/mtk.py" ] || die "mtk.py not found."
+
 # ----------------------------------------------------------
 # Download DA
 # ----------------------------------------------------------
 
-tr da
+msg da
 
 if [ ! -s "$MTK/DA_BORAG.bin" ]; then
     run_step "Downloading DA_BORAG.bin" \
-        curl -fLsS --retry 2 --connect-timeout 15 \
-        --max-time 240 "$DA_URL" -o "$MTK/DA_BORAG.bin"
+        curl -fLsS --retry 2 \
+        --connect-timeout 15 \
+        --max-time 240 \
+        "$DA_URL" -o "$MTK/DA_BORAG.bin"
 fi
 
-[ -s "$MTK/DA_BORAG.bin" ] || die "DA_BORAG.bin is missing."
+[ -s "$MTK/DA_BORAG.bin" ] || die "DA_BORAG.bin missing."
+
+ok "DA_BORAG.bin ready."
 
 # ----------------------------------------------------------
-# USB rules
+# UDEV
 # ----------------------------------------------------------
 
 sudo tee /etc/udev/rules.d/51-cosmic-mtk.rules >/dev/null <<'EOF'
@@ -394,52 +444,46 @@ sudo chmod 644 /etc/udev/rules.d/51-cosmic-mtk.rules
 sudo udevadm control --reload-rules
 sudo udevadm trigger --subsystem-match=usb
 
-ok "USB permissions configured."
+ok "USB rules installed."
 
 # ----------------------------------------------------------
 # BROM detection
 # ----------------------------------------------------------
 
 detect_mtk() {
-    if command -v lsusb >/dev/null 2>&1; then
-        lsusb | grep -i 'ID 0e8d:' || true
-        return
-    fi
-
-    for D in /sys/bus/usb/devices/*; do
-        [ -r "$D/idVendor" ] || continue
-        [ "$(cat "$D/idVendor")" = "0e8d" ] || continue
-        printf '0e8d:%s\n' "$(cat "$D/idProduct")"
-    done
+    lsusb 2>/dev/null | grep -i 'ID 0e8d:' || true
 }
 
 wait_mtk() {
-    tr usb
-    tr detect
+    msg usb
+    msg detect
 
     N=0
+
     while [ "$N" -lt 90 ]; do
         FOUND="$(detect_mtk)"
+
         if [ -n "$FOUND" ]; then
-            ok "MediaTek USB detected:"
-            printf '%s\n' "$FOUND"
+            echo
+            ok "MediaTek detected:"
+            echo "$FOUND"
             return 0
         fi
 
-        printf '\rWaiting for BROM... %02ds' "$N"
+        printf '\rWaiting for BROM: %02ds' "$N"
         sleep 1
         N=$((N + 1))
     done
 
     echo
-    die "MediaTek BROM not detected. Check USB cable and power state."
+    die "No MediaTek USB device detected (VID 0e8d)."
 }
 
 # ----------------------------------------------------------
-# Exact backup list
+# BACKUP - EXACT 14 PARTITIONS
 # ----------------------------------------------------------
 
-tr backup
+msg backup
 
 PARTITIONS="boot_a,boot_b,vbmeta_a,vbmeta_b,vbmeta_system_a,vbmeta_system_b,vbmeta_vendor_a,vbmeta_vendor_b,nvdata,nvcfg,seccfg,proinfo,nvram,logo"
 
@@ -447,11 +491,12 @@ FILES="$BACKUP/boot_a.bin,$BACKUP/boot_b.bin,$BACKUP/vbmeta_a.bin,$BACKUP/vbmeta
 
 wait_mtk
 
-run_step "Reading selected partitions" \
-    sh -c 'cd "$1" && python3 mtk.py r "$2" "$3" --loader="$4"' \
-    sh "$MTK" "$PARTITIONS" "$FILES" "$MTK/DA_BORAG.bin"
+run_step "Backing up 14 partitions" \
+    python3 "$MTK/mtk.py" r "$PARTITIONS" "$FILES" \
+    --loader="$MTK/DA_BORAG.bin"
 
-# Validate ALL requested backup files.
+# Validate backups.
+
 for NAME in \
     boot_a boot_b \
     vbmeta_a vbmeta_b \
@@ -459,146 +504,150 @@ for NAME in \
     vbmeta_vendor_a vbmeta_vendor_b \
     nvdata nvcfg seccfg proinfo nvram logo
 do
-    [ -s "$BACKUP/$NAME.bin" ] || die "Missing or empty backup: $NAME.bin"
+    [ -s "$BACKUP/$NAME.bin" ] || die "Backup missing: $NAME.bin"
 done
 
-ok "All 14 partition backups verified."
-echo "Backup directory: $BACKUP"
+ok "14 backups verified."
+ok "$BACKUP"
 
 # ----------------------------------------------------------
-# Integrated PROINFO patcher
+# INTEGRATED PROINFO PATCHER
 # ----------------------------------------------------------
 
-tr patch
+msg patch
 
 python3 - "$BACKUP/proinfo.bin" "$MTK/proinfo_patched.bin" <<'PY'
 from pathlib import Path
 import shutil
 import sys
 
-src = Path(sys.argv[1])
-dst = Path(sys.argv[2])
+source = Path(sys.argv[1])
+target = Path(sys.argv[2])
 
-if not src.is_file():
-    raise SystemExit("proinfo.bin backup does not exist")
+if not source.is_file():
+    raise SystemExit("Missing original proinfo.bin")
 
-if src.stat().st_size <= 0xCD9:
-    raise SystemExit("proinfo.bin is too small")
+if source.stat().st_size <= 0xCD9:
+    raise SystemExit("Invalid proinfo size")
 
-# Never modify the original backup.
-shutil.copy2(src, dst)
+# Original backup is NEVER modified.
+shutil.copy2(source, target)
 
-with dst.open("r+b") as f:
+with target.open("r+b") as f:
     f.seek(0xCD9)
     original = f.read(1)
 
-    print(f"Original byte: {original.hex() if original else 'EMPTY'}")
+    print("Original byte:", original.hex())
 
     if original != b"\x61":
         raise SystemExit(
-            f"Unexpected byte at 0xCD9: {original.hex()}. "
-            "Expected 61. No flash operation performed."
+            "Unexpected byte at 0xCD9. Expected 0x61. "
+            "No flash operation will be performed."
         )
 
     f.seek(0xCD9)
     f.write(b"\x62")
     f.flush()
 
-with dst.open("rb") as f:
+with target.open("rb") as f:
     f.seek(0xCD9)
     if f.read(1) != b"\x62":
-        raise SystemExit("Patch verification failed")
+        raise SystemExit("Patch verification failed.")
 
-print("PROINFO patch verified successfully.")
+print("PROINFO patched and verified.")
 PY
 
 RC=$?
+
 [ "$RC" -eq 0 ] || die "PROINFO patch failed."
 
-[ -s "$MTK/proinfo_patched.bin" ] || die "Patched file missing."
+[ -s "$MTK/proinfo_patched.bin" ] || die "Patched PROINFO missing."
 
 ok "Original backup preserved."
-ok "proinfo_patched.bin generated."
+ok "Patched PROINFO verified."
 
 # ----------------------------------------------------------
-# Write PROINFO
+# WRITE PROINFO
 # ----------------------------------------------------------
 
 echo
-warn "The next operation writes the modified PROINFO partition."
-printf 'Type PATCH to continue: '
-read -r CONFIRM </dev/tty || die "No interactive terminal."
+warn "Se escribirá proinfo_patched.bin en el teléfono."
+read -r -p "Escribe PATCH para continuar: " CONFIRM
 
-[ "$CONFIRM" = PATCH ] || die "Operation cancelled."
-
-tr flashpro
+[ "$CONFIRM" = PATCH ] || die "Cancelled."
 
 wait_mtk
+
+msg write
 
 run_step "Writing PROINFO" \
-    sh -c 'cd "$1" && python3 mtk.py w proinfo "$2" --loader="$3"' \
-    sh "$MTK" "$MTK/proinfo_patched.bin" "$MTK/DA_BORAG.bin"
+    python3 "$MTK/mtk.py" w proinfo \
+    "$MTK/proinfo_patched.bin" \
+    --loader="$MTK/DA_BORAG.bin"
 
 # ----------------------------------------------------------
-# Unlock SECCFG
+# SECCFG UNLOCK
 # ----------------------------------------------------------
 
 echo
-warn "SECCFG modification can trigger a factory reset."
-printf 'Type UNLOCK to continue: '
-read -r CONFIRM </dev/tty || die "No interactive terminal."
+warn "La modificación de seccfg puede provocar un factory reset."
+read -r -p "Escribe UNLOCK para continuar: " CONFIRM
 
-[ "$CONFIRM" = UNLOCK ] || die "Operation cancelled."
-
-tr unlock
+[ "$CONFIRM" = UNLOCK ] || die "Cancelled."
 
 wait_mtk
 
-run_step "SECCFG unlock" \
-    sh -c 'cd "$1" && python3 mtk.py da seccfg unlock --loader="$2"' \
-    sh "$MTK" "$MTK/DA_BORAG.bin"
+msg unlock
+
+run_step "Unlocking SECCFG" \
+    python3 "$MTK/mtk.py" da seccfg unlock \
+    --loader="$MTK/DA_BORAG.bin"
 
 # ----------------------------------------------------------
-# Fastboot detection
+# FASTBOOT
 # ----------------------------------------------------------
 
-tr fastboot
+msg fastboot
 
 N=0
 FB=""
 
 while [ "$N" -lt 90 ]; do
     FB="$(fastboot devices 2>/dev/null | awk 'NR==1 {print $1}')"
+
     [ -n "$FB" ] && break
-    printf '\rWaiting for Fastboot... %02ds' "$N"
+
+    printf '\rWaiting for Fastboot: %02ds' "$N"
     sleep 1
     N=$((N + 1))
 done
 
 echo
-[ -n "$FB" ] || die "Fastboot device not detected."
+
+[ -n "$FB" ] || die "Fastboot not detected."
 
 ok "Fastboot: $FB"
 
 # ----------------------------------------------------------
-# Flash CosmicLK
+# FLASH LK
 # ----------------------------------------------------------
 
 echo
-warn "Flashing LK can make the device unbootable if the image is incorrect."
-printf 'Type FLASH to continue: '
-read -r CONFIRM </dev/tty || die "No interactive terminal."
+warn "Comprueba que CosmicLK corresponde a borag/borago."
+read -r -p "Escribe FLASH para continuar: " CONFIRM
 
-[ "$CONFIRM" = FLASH ] || die "Operation cancelled."
+[ "$CONFIRM" = FLASH ] || die "Cancelled."
 
-tr lk
+msg lk
 
-run_step "Flashing CosmicLK.img" \
+run_step "Flashing CosmicLK" \
     fastboot flash lk_a "$LK_IMG"
 
-run_step "Rebooting bootloader" fastboot reboot bootloader
+run_step "Rebooting bootloader" \
+    fastboot reboot bootloader
 
-# Wait for fastboot again.
+# Wait again.
+
 N=0
 FB=""
 
@@ -609,41 +658,41 @@ while [ "$N" -lt 60 ]; do
     N=$((N + 1))
 done
 
-[ -n "$FB" ] || die "Fastboot did not return after reboot."
+[ -n "$FB" ] || die "Fastboot did not return."
 
 # ----------------------------------------------------------
-# Flash TWRP
+# FLASH TWRP
 # ----------------------------------------------------------
 
 echo
-warn "Flashing TWRP to boot_a replaces the current boot_a image."
-printf 'Type TWRP to continue: '
-read -r CONFIRM </dev/tty || die "No interactive terminal."
+warn "Se reemplazará boot_a por la imagen TWRP."
+read -r -p "Escribe TWRP para continuar: " CONFIRM
 
-[ "$CONFIRM" = TWRP ] || die "Operation cancelled."
+[ "$CONFIRM" = TWRP ] || die "Cancelled."
 
-tr twrp
+msg twrp
 
-run_step "Flashing TWRP image" \
+run_step "Flashing TWRP" \
     fastboot flash boot_a "$TWRP_IMG"
 
 # ----------------------------------------------------------
-# Finished
+# SUCCESS
 # ----------------------------------------------------------
 
 echo
-printf '%s\n' "$GREEN"
-echo "  ========================================="
-echo "       COSMIC TEAM - SUCCESS"
-echo "  ========================================="
-printf '%s\n' "$RESET"
+printf '%s' "$GREEN"
+echo "============================================"
+echo "       COSMIC TEAM v$VERSION"
+echo "       SUCCESS!"
+echo "============================================"
+printf '%s' "$RESET"
 
-ok "$(tr done)"
-ok "Backups: $BACKUP"
-ok "Logs: $LOG"
+ok "$(msg done)"
+ok "Backup: $BACKUP"
+ok "Log: $LOG"
 
 echo
+
 if [ -t 0 ]; then
-    printf 'Press ENTER to exit...'
-    read -r _ || true
+    read -r -p "Presiona ENTER para salir..." _
 fi
