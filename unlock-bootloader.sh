@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # ==========================================================
-# COSMIC TEAM v3.0.16
+# COSMIC TEAM v3.0.17
 # Moto E22 / E22i - borag / borago
 #
 # MTKCLIENT + PROINFO PATCHER + FASTBOOT + TWRP
@@ -21,11 +21,15 @@
 #           exact match or Ctrl+C.
 #           Print error summary and tail of unlock-bootloader.log
 #           on exit; halt immediately before Fastboot on error.
+# v3.0.17 - Route MTKClient Done/Read/Write bar lines strictly
+#           to [PROGRESS] instead of [OPERATION].
+#           Flush scrollback on alt-screen entry/exit so no
+#           stale lines remain pinned above the UI.
 # ==========================================================
 
 set -u
 
-VERSION="3.0.16"
+VERSION="3.0.17"
 
 REPO="https://github.com/bkerler/mtkclient.git"
 DA_URL="https://github.com/elmendezz/Cosmic-BoragX/releases/download/da-v1/DA_BORAG.bin"
@@ -250,7 +254,7 @@ enter_alt_screen() {
 
     get_terminal_size
 
-    printf '\033[?1049h\033[2J\033[H\033[?25l'
+    printf '\033[?1049h\033[2J\033[3J\033[H\033[?25l'
     printf '\033[%d;%dr' "$SCROLL_START" "$TERM_ROWS"
     printf '\033[%d;1H' "$SCROLL_START"
 
@@ -262,7 +266,7 @@ enter_alt_screen() {
 
 leave_alt_screen() {
     if [ "$ALT_ACTIVE" -eq 1 ]; then
-        printf '\033[r\033[?25h\033[?1049l'
+        printf '\033[r\033[?25h\033[?1049l\033[2J\033[H'
         ALT_ACTIVE=0
     fi
 }
@@ -572,8 +576,8 @@ run_filtered_mtk() {
             [ -n "$CLEAN_LINE" ] || continue
 
             case "$CLEAN_LINE" in
-                Progress:*|*' Progress:'*)
-                    # Suppress identical consecutive progress updates.
+                Progress:*|*' Progress:'*|*'Done |'*|*'Read: ('*|*'Write: ('*|*'% Read:'*|*'% Write:'*)
+                    # Route progress/bar lines strictly to [PROGRESS] and suppress duplicates.
                     if [ "$CLEAN_LINE" != "$LAST_PROGRESS" ]; then
                         set_progress "$CLEAN_LINE"
                         LAST_PROGRESS="$CLEAN_LINE"
@@ -648,7 +652,7 @@ run_filtered_mtk() {
                     continue
                     ;;
 
-                *'Finished'*|*'Done'*|*'done'*)
+                *'Finished'*|*'done'*)
                     set_operation "$CLEAN_LINE"
                     continue
                     ;;
