@@ -5,11 +5,12 @@
 # Integrated MTKClient + PROINFO patcher
 #
 # Changelog:
-# v3.0.0 - Base working single-shot 14-partition MTKClient backup flow.
+# v3.0.0 - Base single-shot 14-partition MTKClient backup flow.
 # v3.0.6 - Plain sudo python3 mtk.py ... --loader=... with handshake retry.
-# v3.0.7 - Removed lsusb and pre-wait_mtk gating; launches mtkclient
-#          directly with live output filtering and immediate loop retry
-#          for microsecond BROM/handshake windows.
+# v3.0.7 - Separated Preloader (0e8d:2000) vs BROM (0e8d:0003) USB monitor,
+#          started mtkclient before device connection, switched backup to
+#          rl directory output with per-partition verification, kept
+#          -verbose and -lang=es/en localization.
 # ==========================================================
 
 set -u
@@ -104,9 +105,9 @@ msg() {
             apt) echo "Instalando dependencias..." ;;
             mtk) echo "Preparando mtkclient..." ;;
             da) echo "Descargando DA..." ;;
-            usb) echo "Conecta el teléfono APAGADO (ventana BROM/Preloader activa)..." ;;
-            detect) echo "Escuchando salida de mtkclient..." ;;
-            backup) echo "Respaldando particiones seleccionadas..." ;;
+            usb) echo "Conecta el teléfono APAGADO manteniendo botones para BROM (mtkclient ya está escuchando)..." ;;
+            detect) echo "Monitoreando USB (Preloader 0e8d:2000 vs BROM 0e8d:0003) y salida de mtkclient..." ;;
+            backup) echo "Respaldando 14 particiones (rl)..." ;;
             patch) echo "Parcheando proinfo..." ;;
             write) echo "Escribiendo proinfo..." ;;
             unlock) echo "Desbloqueando seccfg..." ;;
@@ -124,9 +125,9 @@ msg() {
             apt) echo "Installing dependencies..." ;;
             mtk) echo "Preparing mtkclient..." ;;
             da) echo "Downloading DA..." ;;
-            usb) echo "Connect the POWERED-OFF phone (BROM/Preloader window active)..." ;;
-            detect) echo "Listening to mtkclient output..." ;;
-            backup) echo "Backing up selected partitions..." ;;
+            usb) echo "Connect the POWERED-OFF phone holding buttons for BROM (mtkclient is already listening)..." ;;
+            detect) echo "Monitoring USB (Preloader 0e8d:2000 vs BROM 0e8d:0003) and mtkclient output..." ;;
+            backup) echo "Backing up 14 partitions (rl)..." ;;
             patch) echo "Patching proinfo..." ;;
             write) echo "Writing proinfo..." ;;
             unlock) echo "Unlocking seccfg..." ;;
@@ -240,6 +241,33 @@ die() {
 }
 
 # ----------------------------------------------------------
+# USB State Monitor (informational only; never gates mtkclient)
+# ----------------------------------------------------------
+
+usb_state_monitor() {
+    LAST_STATE=""
+    while true; do
+        LSUSB_OUT="$(lsusb 2>/dev/null || true)"
+        STATE=""
+        if printf '%s\n' "$LSUSB_OUT" | grep -qi '0e8d:0003'; then
+            STATE="BROM (0e8d:0003)"
+        elif printf '%s\n' "$LSUSB_OUT" | grep -qi '0e8d:2000'; then
+            STATE="PRELOADER (0e8d:2000 - NOT BROM)"
+        fi
+
+        if [ -n "$STATE" ] && [ "$STATE" != "$LAST_STATE" ]; then
+            if [ "$LANGUAGE" = es ]; then
+                printf '\r\033[K%s[USB]%s Estado detectado: %s\n' "$YELLOW" "$RESET" "$STATE"
+            else
+                printf '\r\033[K%s[USB]%s Detected state: %s\n' "$YELLOW" "$RESET" "$STATE"
+            fi
+            LAST_STATE="$STATE"
+        fi
+        sleep 0.5
+    done
+}
+
+# ----------------------------------------------------------
 # Quiet / verbose live command runner
 # ----------------------------------------------------------
 
@@ -307,8 +335,8 @@ run_step() {
     ok "$LABEL"
 }
 
-# Direct MTKClient runner: no lsusb gating, live filtered output,
-# continuous retry loop on disconnect/handshake drops.
+# Starts mtkclient first and keeps monitoring USB state in parallel.
+# Retries automatically if handshake/connection drops before completion.
 run_mtk_step() {
     LABEL="$1"
     shift
@@ -320,13 +348,16 @@ run_mtk_step() {
     while true; do
         : > "$STEP_LOG"
 
+        usb_state_monitor &
+        MON_PID=$!
+
         if [ "$VERBOSE" -eq 1 ]; then
             "$@" 2>&1 | tee -a "$STEP_LOG"
             RC=${PIPESTATUS[0]}
         else
             "$@" 2>&1 | awk -u '
                 BEGIN { IGNORECASE = 1 }
-                /port|brom|preloader|handshake|da|status|progress|error|disconnect|usb|libusb|timeout|failed|done|wrote|read/ {
+                /port|brom|preloader|handshake|da|status|progress|error|disconnect|usb|libusb|timeout|failed|done|wrote|read|partitions/ {
                     print "[mtk] " $0
                     fflush()
                 }
@@ -334,14 +365,21 @@ run_mtk_step() {
             RC=${PIPESTATUS[0]}
         fi
 
+        kill "$MON_PID" 2>/dev/null || true
+        wait "$MON_PID" 2>/dev/null || true
+
         cat "$STEP_LOG" >> "$LOG"
 
         if [ "$RC" -eq 0 ]; then
-            ok "$LABEL"
-            return 0
+            if grep -qiE 'preloader' "$STEP_LOG" && ! grep -qiE 'brom|handshake|da ok|protection|status' "$STEP_LOG"; then
+                warn "Only Preloader activity appeared without confirmed handshake; retrying..."
+            else
+                ok "$LABEL"
+                return 0
+            fi
         fi
 
-        warn "mtkclient exited ($RC) on attempt #$ATTEMPT. Keeping listener active for next BROM/handshake window..."
+        warn "mtkclient exited ($RC) on attempt #$ATTEMPT. Re-listening for next BROM/handshake window..."
         ATTEMPT=$((ATTEMPT + 1))
         sleep 0.2
     done
@@ -558,25 +596,23 @@ sudo udevadm trigger --subsystem-match=usb
 
 ok "USB rules installed."
 
-# Cache sudo credentials once before starting MTKClient loops.
 sudo -v || true
 
 # ----------------------------------------------------------
-# BACKUP - EXACT 14 PARTITIONS
+# BACKUP - EXACT 14 PARTITIONS (rl TO DIRECTORY)
 # ----------------------------------------------------------
 
 msg backup
 
 PARTITIONS="boot_a,boot_b,vbmeta_a,vbmeta_b,vbmeta_system_a,vbmeta_system_b,vbmeta_vendor_a,vbmeta_vendor_b,nvdata,nvcfg,seccfg,proinfo,nvram,logo"
-
-FILES="$BACKUP/boot_a.bin,$BACKUP/boot_b.bin,$BACKUP/vbmeta_a.bin,$BACKUP/vbmeta_b.bin,$BACKUP/vbmeta_system_a.bin,$BACKUP/vbmeta_system_b.bin,$BACKUP/vbmeta_vendor_a.bin,$BACKUP/vbmeta_vendor_b.bin,$BACKUP/nvdata.bin,$BACKUP/nvcfg.bin,$BACKUP/seccfg.bin,$BACKUP/proinfo.bin,$BACKUP/nvram.bin,$BACKUP/logo.bin"
+RL_DIR="$BACKUP/.rl_out"
+mkdir -p "$RL_DIR"
 
 run_mtk_step "Backing up 14 partitions" \
-    sudo python3 "$MTK/mtk.py" r "$PARTITIONS" "$FILES" \
+    sudo python3 "$MTK/mtk.py" rl "$PARTITIONS" "$RL_DIR" \
     --loader="$MTK/DA_BORAG.bin"
 
-# Validate backups.
-
+# Normalize dumped partition files into $BACKUP/<part>.bin and validate.
 for NAME in \
     boot_a boot_b \
     vbmeta_a vbmeta_b \
@@ -584,6 +620,10 @@ for NAME in \
     vbmeta_vendor_a vbmeta_vendor_b \
     nvdata nvcfg seccfg proinfo nvram logo
 do
+    SRC_CANDIDATE="$(find "$RL_DIR" -maxdepth 2 -type f -iname "${NAME}.bin" -o -iname "${NAME}.img" -o -iname "${NAME}" 2>/dev/null | head -n 1)"
+    if [ -n "$SRC_CANDIDATE" ] && [ -s "$SRC_CANDIDATE" ]; then
+        cp -f "$SRC_CANDIDATE" "$BACKUP/$NAME.bin"
+    fi
     [ -s "$BACKUP/$NAME.bin" ] || die "Backup missing: $NAME.bin"
 done
 
