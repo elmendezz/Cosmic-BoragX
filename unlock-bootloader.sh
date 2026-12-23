@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==========================================================
-# COSMIC TEAM v3.0.3
+# COSMIC TEAM v3.0.4
 # Moto E22 / E22i - borag / borago
 # MTKClient + Integrated PROINFO patcher
 #
@@ -10,11 +10,14 @@
 # v3.0.3 - Localized PROINFO already-patched easter egg (EN/ES),
 #          added unplug + Vol Up + Power prompt after seccfg unlock,
 #          and removed Fastboot timeouts in favor of random EN/ES jokes.
+# v3.0.4 - Distinguishes Preloader (0e8d:2000) vs BROM (0e8d:0003) in
+#          detection and adds automatic retries on USB disconnect during
+#          partition backups.
 # ==========================================================
 
 set -u
 
-VERSION="3.0.3"
+VERSION="3.0.4"
 
 REPO="https://github.com/bkerler/mtkclient.git"
 DA_URL="https://github.com/elmendezz/Cosmic-BoragX/releases/download/da-v1/DA_BORAG.bin"
@@ -64,7 +67,7 @@ done
 
 usage() {
     cat <<'EOF'
-COSMIC TEAM v3.0.3
+COSMIC TEAM v3.0.4
 
 Usage:
   ./unlock-bootloader.sh [-verbose] [-lang=es|en]
@@ -411,71 +414,80 @@ backup_progress() {
 }
 
 # ----------------------------------------------------------
-# BACKUP SINGLE PARTITION
+# BACKUP SINGLE PARTITION (WITH RETRY ON DISCONNECT)
 # ----------------------------------------------------------
 
 backup_partition() {
     PART="$1"
     DEST="$BACKUP/$PART.bin"
+    MAX_TRIES=3
+    TRY=1
 
-    info "Reading $PART..."
+    while [ "$TRY" -le "$MAX_TRIES" ]; do
+        info "Reading $PART (attempt $TRY/$MAX_TRIES)..."
 
-    : > "$STEP_LOG"
+        : > "$STEP_LOG"
 
-    python3 "$MTK/mtk.py" r "$PART" "$DEST" \
-        --loader="$MTK/DA_BORAG.bin" \
-        >"$STEP_LOG" 2>&1 &
+        python3 "$MTK/mtk.py" r "$PART" "$DEST" \
+            --loader="$MTK/DA_BORAG.bin" \
+            >"$STEP_LOG" 2>&1 &
 
-    CMD_PID=$!
+        CMD_PID=$!
 
-    if [ "$VERBOSE" -eq 1 ]; then
-        tail -n 0 -f "$STEP_LOG" &
-        TAIL_PID=$!
+        if [ "$VERBOSE" -eq 1 ]; then
+            tail -n 0 -f "$STEP_LOG" &
+            TAIL_PID=$!
 
-        wait "$CMD_PID"
-        RC=$?
+            wait "$CMD_PID"
+            RC=$?
 
-        kill "$TAIL_PID" 2>/dev/null || true
-        wait "$TAIL_PID" 2>/dev/null || true
+            kill "$TAIL_PID" 2>/dev/null || true
+            wait "$TAIL_PID" 2>/dev/null || true
 
-    else
-        (
-            SPINNER='|/-\'
-            I=0
+        else
+            (
+                SPINNER='|/-\'
+                I=0
 
-            while kill -0 "$CMD_PID" 2>/dev/null; do
-                CHAR="${SPINNER:$((I % 4)):1}"
-                printf '\r%s[%s]%s Reading %s...' \
-                    "$CYAN" "$CHAR" "$RESET" "$PART"
-                sleep 0.15
-                I=$((I + 1))
-            done
-        ) &
+                while kill -0 "$CMD_PID" 2>/dev/null; do
+                    CHAR="${SPINNER:$((I % 4)):1}"
+                    printf '\r%s[%s]%s Reading %s...' \
+                        "$CYAN" "$CHAR" "$RESET" "$PART"
+                    sleep 0.15
+                    I=$((I + 1))
+                done
+            ) &
 
-        SPINNER_PID=$!
+            SPINNER_PID=$!
 
-        wait "$CMD_PID"
-        RC=$?
+            wait "$CMD_PID"
+            RC=$?
 
-        kill "$SPINNER_PID" 2>/dev/null || true
-        wait "$SPINNER_PID" 2>/dev/null || true
+            kill "$SPINNER_PID" 2>/dev/null || true
+            wait "$SPINNER_PID" 2>/dev/null || true
 
-        printf '\r\033[K'
-    fi
+            printf '\r\033[K'
+        fi
 
-    cat "$STEP_LOG" >> "$LOG"
+        cat "$STEP_LOG" >> "$LOG"
 
-    if [ "$RC" -ne 0 ]; then
+        if [ "$RC" -eq 0 ] && [ -s "$DEST" ]; then
+            ok "$PART saved."
+            return 0
+        fi
+
+        if grep -qiE 'device disconnected|usb|protocol error' "$STEP_LOG" && [ "$TRY" -lt "$MAX_TRIES" ]; then
+            warn "USB disconnected reading $PART. Retrying in 2s..."
+            rm -f "$DEST"
+            sleep 2
+            TRY=$((TRY + 1))
+            continue
+        fi
+
         fail "Failed reading $PART (exit $RC)"
         tail -n 35 "$STEP_LOG"
         die "Backup interrupted."
-    fi
-
-    if [ ! -s "$DEST" ]; then
-        die "Empty or missing backup: $PART.bin"
-    fi
-
-    ok "$PART saved."
+    done
 }
 
 # ----------------------------------------------------------
@@ -644,7 +656,7 @@ ok "USB rules installed."
 # ----------------------------------------------------------
 
 detect_mtk() {
-    lsusb 2>/dev/null | grep -i 'ID 0e8d:' || true
+    lsusb 2>/dev/null | grep -iE 'ID 0e8d:(0003|2000)' || true
 }
 
 wait_mtk() {
@@ -652,21 +664,37 @@ wait_mtk() {
     msg detect
 
     N=0
+    WARNED_PRELOADER=0
 
     while [ "$N" -lt 90 ]; do
         FOUND="$(detect_mtk)"
 
         if [ -n "$FOUND" ]; then
-            echo
-            ok "MediaTek detected:"
-            echo "$FOUND"
-            return 0
+            if printf '%s' "$FOUND" | grep -qi '0e8d:2000'; then
+                if [ "$WARNED_PRELOADER" -eq 0 ]; then
+                    echo
+                    warn "Detected Preloader (0e8d:2000), NOT BROM (0e8d:0003). Handshake may disconnect."
+                    WARNED_PRELOADER=1
+                fi
+            else
+                echo
+                ok "MediaTek BROM detected:"
+                echo "$FOUND"
+                return 0
+            fi
         fi
 
         printf '\rWaiting for BROM: %02ds' "$N"
         sleep 1
         N=$((N + 1))
     done
+
+    if [ -n "${FOUND:-}" ]; then
+        echo
+        warn "Proceeding with detected MediaTek device:"
+        echo "$FOUND"
+        return 0
+    fi
 
     echo
     die "No MediaTek device detected."
