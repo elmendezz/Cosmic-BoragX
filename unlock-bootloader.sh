@@ -1,8 +1,8 @@
 #!/usr/bin/env sh
 # ==========================================================
-# COSMIC TEAM v3.0.11 (Version: 3.0.11)
+# COSMIC TEAM v3.0.12 (Version: 3.0.12)
 # Moto E22 / E22i - borag / borago
-# Integrated MTKClient + PROINFO patcher (POSIX sh/bash + alt-screen TUI)
+# Integrated MTKClient + PROINFO patcher (POSIX sh/bash + multiline TUI)
 #
 # Changelog:
 # v3.0.0 - Base single-shot 14-partition MTKClient backup flow.
@@ -10,14 +10,16 @@
 # v3.0.9 - Full EN/ES localization and single-line MTKClient filter.
 # v3.0.10 - True single-line in-place rendering for backup, write,
 #           and unlock (no usb_state_monitor cursor collisions).
-# v3.0.11 - Alternate screen (no scroll), persistent 3-line banner,
-#           scroll region locked below header, POSIX sh/bash safe,
-#           single-line status updates, and fish wrapper support.
+# v3.0.11 - Alternate screen (no scroll), persistent banner,
+#           scroll region locked below header, fish wrapper support.
+# v3.0.12 - Fixed mawk/POSIX awk syntax error (removed 3-arg match),
+#           stylized 5-line persistent banner with box drawing,
+#           clean scroll region starting at row 6.
 # ==========================================================
 
 set -u
 
-VERSION="3.0.11"
+VERSION="3.0.12"
 REPO="https://github.com/bkerler/mtkclient.git"
 DA_URL="https://github.com/elmendezz/Cosmic-BoragX/releases/download/da-v1/DA_BORAG.bin"
 
@@ -40,6 +42,7 @@ GREEN=''
 RED=''
 YELLOW=''
 CYAN=''
+BOLD=''
 RESET=''
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -47,6 +50,7 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
     RED=$(printf '\033[31m')
     YELLOW=$(printf '\033[33m')
     CYAN=$(printf '\033[36m')
+    BOLD=$(printf '\033[1m')
     RESET=$(printf '\033[0m')
 fi
 
@@ -56,16 +60,10 @@ fi
 
 usage() {
     cat <<'EOF'
-COSMIC TEAM v3.0.11
+COSMIC TEAM v3.0.12
 
 Usage:
   ./unlock-bootloader.sh [-verbose] [-lang=es|en]
-
-Options:
-  -verbose       Complete live output (logged + single-line/region).
-  -lang=es       Spanish.
-  -lang=en       English.
-  -h, --help     Help.
 EOF
 }
 
@@ -81,29 +79,53 @@ while [ "$#" -gt 0 ]; do
 done
 
 # ----------------------------------------------------------
-# Screen / Persistent Banner (No scroll)
+# Stylized Multiline Persistent Banner (Rows 1..5, Scroll 6..N)
 # ----------------------------------------------------------
 
 ALT_ACTIVE=0
 STATUS_LINE="IDLE"
+HEADER_ROWS=5
+
+clip_text() {
+    MAX="$1"
+    TXT="$2"
+    printf '%s' "$TXT" | awk -v m="$MAX" '{
+        s = $0
+        if (length(s) > m) s = substr(s, 1, (m > 3 ? m - 3 : m)) (m > 3 ? "..." : "")
+        printf "%s", s
+    }'
+}
 
 draw_banner() {
     [ -t 1 ] || return 0
     COLS=$(tput cols 2>/dev/null || echo 80)
-    [ "$COLS" -lt 20 ] && COLS=20
-    TITLE="COSMIC TEAM v${VERSION} | MOTO E22/E22i | ${STATUS_LINE}"
-    printf '\0337\033[1;1H\033[2K%s%*s%s\n\033[2K%s\n\033[2K%s\0338' \
-        "$CYAN" "-$COLS" "$TITLE" "$RESET" \
-        "================================================================================" \
-        "$STATUS_LINE"
+    [ "$COLS" -lt 36 ] && COLS=36
+    INNER=$((COLS - 4))
+
+    ST_CLEAN=$(printf '%s' "$STATUS_LINE" | tr -d '\r\n')
+    TOP_TITLE="COSMIC TEAM v${VERSION}  //  MOTO E22 · E22i (borag)"
+    SUB_TITLE="LANG: $(printf '%s' "$LANGUAGE" | tr '[:lower:]' '[:upper:]')  |  MODE: $([ "$VERBOSE" -eq 1 ] && echo VERBOSE || echo QUIET)"
+    ST_VIEW=$(clip_text "$((INNER - 9))" "$ST_CLEAN")
+    TOP_VIEW=$(clip_text "$INNER" "$TOP_TITLE")
+    SUB_VIEW=$(clip_text "$INNER" "$SUB_TITLE")
+
+    RULE=$(awk -v n="$((COLS - 2))" 'BEGIN{for(i=0;i<n;i++) printf "─"}')
+
+    printf '\0337'
+    printf '\033[1;1H\033[2K%s%s┌%s┐%s\n' "$CYAN" "$BOLD" "$RULE" "$RESET"
+    printf '\033[2K%s│%s %s%-*s%s %s│%s\n' "$CYAN" "$RESET" "$BOLD" "$INNER" "$TOP_VIEW" "$CYAN" "$RESET"
+    printf '\033[2K%s│%s %-*s %s│%s\n' "$CYAN" "$RESET" "$INNER" "$SUB_VIEW" "$CYAN" "$RESET"
+    printf '\033[2K%s│%s %sSTATUS:%s %-*s %s│%s\n' "$CYAN" "$RESET" "$YELLOW" "$RESET" "$((INNER - 8))" "$ST_VIEW" "$CYAN" "$RESET"
+    printf '\033[2K%s└%s┘%s' "$CYAN" "$RULE" "$RESET"
+    printf '\0338'
 }
 
 enter_alt_screen() {
     [ -t 1 ] || return 0
     [ "$ALT_ACTIVE" -eq 1 ] && return 0
     ROWS=$(tput lines 2>/dev/null || echo 24)
-    [ "$ROWS" -lt 8 ] && ROWS=8
-    printf '\033[?1049h\033[?25l\033[4;%dr\033[4;1H' "$ROWS"
+    [ "$ROWS" -lt 10 ] && ROWS=10
+    printf '\033[?1049h\033[?25l\033[%d;%dr\033[%d;1H' "$((HEADER_ROWS + 1))" "$ROWS" "$((HEADER_ROWS + 1))"
     ALT_ACTIVE=1
     draw_banner
 }
@@ -130,77 +152,43 @@ msg() {
     KEY="$1"
     if [ "$LANGUAGE" = es ]; then
         case "$KEY" in
-            banner) echo "Cosmic Team - Desbloqueo Moto E22 / E22i" ;;
-            setup) echo "Preparando Cosmic..." ;;
-            quiet_hint) echo "Modo 1 línea sin scroll. Usa -verbose para log completo." ;;
-            verbose_hint) echo "VERBOSE ACTIVADO" ;;
-            images) echo "Buscando imágenes..." ;;
             place_imgs) echo "Coloca las imágenes en:" ;;
-            examples) echo "Ejemplos:" ;;
             press_enter_imgs) echo "Presiona ENTER cuando estén listas..." ;;
-            apt) echo "Instalando dependencias..." ;;
-            mtk) echo "Preparando mtkclient..." ;;
-            da) echo "Descargando DA..." ;;
             usb) echo "Conecta el teléfono APAGADO manteniendo botones para BROM..." ;;
-            detect) echo "Salida mtkclient en 1 línea..." ;;
-            backup) echo "Respaldando 14 particiones..." ;;
-            patch) echo "Parcheando proinfo..." ;;
             warn_patch) echo "Se escribirá proinfo_patched.bin en el teléfono." ;;
             ask_patch) echo "Escribe PATCH para continuar: " ;;
-            write) echo "Escribiendo proinfo..." ;;
             warn_unlock) echo "Modificar seccfg puede provocar un factory reset." ;;
             ask_unlock) echo "Escribe UNLOCK para continuar: " ;;
-            unlock) echo "Desbloqueando seccfg..." ;;
             fastboot_guide) echo "Desconecta USB y mantén Vol+ y Power hasta Fastboot." ;;
             fastboot_ready) echo "Presiona ENTER cuando estés listo... " ;;
             fastboot) echo "Esperando Fastboot..." ;;
             warn_lk) echo "Comprueba que CosmicLK corresponde a borag/borago." ;;
             ask_lk) echo "Escribe FLASH para continuar: " ;;
-            lk) echo "Flasheando CosmicLK..." ;;
             warn_twrp) echo "Se reemplazará boot_a por TWRP." ;;
             ask_twrp) echo "Escribe TWRP para continuar: " ;;
-            twrp) echo "Flasheando TWRP..." ;;
             cancelled) echo "Cancelado." ;;
             op_cancelled) echo "Operación cancelada." ;;
-            no_continue) echo "No se continuarán las operaciones." ;;
             press_enter_exit) echo "Presiona ENTER para salir..." ;;
             done) echo "Proceso terminado correctamente." ;;
         esac
     else
         case "$KEY" in
-            banner) echo "Cosmic Team - Moto E22 / E22i Bootloader Unlock" ;;
-            setup) echo "Preparing Cosmic..." ;;
-            quiet_hint) echo "Single-line no-scroll mode. Use -verbose for full log." ;;
-            verbose_hint) echo "VERBOSE ENABLED" ;;
-            images) echo "Searching images..." ;;
             place_imgs) echo "Place the images inside:" ;;
-            examples) echo "Examples:" ;;
             press_enter_imgs) echo "Press ENTER once the images are in place..." ;;
-            apt) echo "Installing dependencies..." ;;
-            mtk) echo "Preparing mtkclient..." ;;
-            da) echo "Downloading DA..." ;;
             usb) echo "Connect POWERED-OFF phone holding buttons for BROM..." ;;
-            detect) echo "Single-line mtkclient output..." ;;
-            backup) echo "Backing up 14 partitions..." ;;
-            patch) echo "Patching proinfo..." ;;
             warn_patch) echo "proinfo_patched.bin will be written to the phone." ;;
             ask_patch) echo "Type PATCH to continue: " ;;
-            write) echo "Writing proinfo..." ;;
             warn_unlock) echo "Modifying seccfg may trigger a factory reset." ;;
             ask_unlock) echo "Type UNLOCK to continue: " ;;
-            unlock) echo "Unlocking seccfg..." ;;
             fastboot_guide) echo "Unplug USB and hold Vol Up + Power for Fastboot." ;;
             fastboot_ready) echo "Press ENTER once ready... " ;;
             fastboot) echo "Waiting for Fastboot..." ;;
             warn_lk) echo "Verify CosmicLK matches borag/borago." ;;
             ask_lk) echo "Type FLASH to continue: " ;;
-            lk) echo "Flashing CosmicLK..." ;;
             warn_twrp) echo "boot_a will be replaced with TWRP." ;;
             ask_twrp) echo "Type TWRP to continue: " ;;
-            twrp) echo "Flashing TWRP..." ;;
             cancelled) echo "Cancelled." ;;
             op_cancelled) echo "Operation cancelled." ;;
-            no_continue) echo "Stopping further operations." ;;
             press_enter_exit) echo "Press ENTER to exit..." ;;
             done) echo "Process completed successfully." ;;
         esac
@@ -208,16 +196,16 @@ msg() {
 }
 
 line_status() {
-    printf '\r\033[2K%s' "$*"
+    printf '\033[%d;1H\033[2K%s' "$((HEADER_ROWS + 1))" "$*"
 }
 
-ok()      { set_status "OK: $*";      line_status "${GREEN}[OK]${RESET} $*"; }
-info()    { set_status "RUN: $*";     line_status "${CYAN}[*]${RESET} $*"; }
-warn()    { set_status "WARN: $*";    line_status "${YELLOW}[!]${RESET} $*"; }
-fail()    { set_status "ERR: $*";     line_status "${RED}[ERROR]${RESET} $*"; }
+ok()   { set_status "OK: $*";   line_status "${GREEN}[OK]${RESET} $*"; }
+info() { set_status "RUN: $*";  line_status "${CYAN}[*]${RESET} $*"; }
+warn() { set_status "WARN: $*"; line_status "${YELLOW}[!]${RESET} $*"; }
+fail() { set_status "ERR: $*";  line_status "${RED}[ERROR]${RESET} $*"; }
 
 # ----------------------------------------------------------
-# Terminal launcher (sh/bash safe)
+# Terminal launcher (POSIX sh/bash safe)
 # ----------------------------------------------------------
 
 SELF=$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || printf '%s' "$0")
@@ -264,7 +252,7 @@ die() {
     fail "$*"
     warn "Log: $LOG"
     if [ -t 0 ]; then
-        printf '\r\033[2K%s ' "$(msg press_enter_exit)"
+        printf '\033[%d;1H\033[2K%s ' "$((HEADER_ROWS + 1))" "$(msg press_enter_exit)"
         read -r _ || true
     fi
     exit 1
@@ -308,6 +296,7 @@ run_step() {
     ok "$LABEL"
 }
 
+# POSIX/mawk-safe single-line MTKClient filter (no 3-arg match)
 run_filtered_mtk() {
     RAW_FIFO=$(mktemp -u /tmp/cosmic_mtk.XXXXXX)
     mkfifo "$RAW_FIFO"
@@ -315,26 +304,40 @@ run_filtered_mtk() {
     tee -a "$STEP_LOG" < "$RAW_FIFO" >/dev/null &
     TEE_PID=$!
 
-    awk -v cyan="$CYAN" -v yellow="$YELLOW" -v reset="$RESET" '
+    awk -v cyan="$CYAN" -v reset="$RESET" -v row="$((HEADER_ROWS + 1))" '
         function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
         {
             line = trim($0)
             if (line == "") next
-            if (match(line, /as [^[:space:]]+\/([^\/[:space:]]+)$/, m)) status = "Dumped " m[1]
-            else if (match(line, /Dumping partition "([^"]+)"/, m)) status = "Dumping " m[1]
-            else if (line ~ /DA hash mismatch/) status = "DA hash mismatch (continuing/retry)"
-            else if (line ~ /Error on boot to send_data/) status = "Boot send_data warning"
-            else if (line ~ /Waiting for PreLoader VCOM/) status = "Waiting PreLoader/BROM VCOM..."
-            else if (line ~ /SOC_ID:/) status = "Handshake SOC_ID detected"
-            else if (line ~ /All partitions were dumped/) status = "All partitions dumped"
-            else {
+
+            if (index(line, "as ") > 0 && index(line, "/") > 0) {
+                tmp = line
+                sub(/^.*\//, "", tmp)
+                status = "Dumped " tmp
+            } else if (index(line, "Dumping partition \"") > 0) {
+                tmp = line
+                sub(/^.*Dumping partition "/, "", tmp)
+                sub(/".*$/, "", tmp)
+                status = "Dumping " tmp
+            } else if (index(line, "DA hash mismatch") > 0) {
+                status = "DA hash mismatch (continuing/retry)"
+            } else if (index(line, "Error on boot to send_data") > 0) {
+                status = "Boot send_data warning"
+            } else if (index(line, "Waiting for PreLoader VCOM") > 0) {
+                status = "Waiting PreLoader/BROM VCOM..."
+            } else if (index(line, "SOC_ID:") > 0) {
+                status = "Handshake SOC_ID detected"
+            } else if (index(line, "All partitions were dumped") > 0) {
+                status = "All partitions dumped"
+            } else {
                 low = tolower(line)
                 if (low !~ /port|brom|preloader|handshake|da|status|progress|wrote|read|dumped|partitions|done|error|disconnect|usb|libusb|timeout|failed/) next
                 status = line
             }
+
             gsub(/[[:cntrl:]]/, " ", status)
             if (length(status) > 78) status = substr(status, 1, 75) "..."
-            printf "\r\033[2K%s[mtk]%s %s", cyan, reset, status
+            printf "\033[%d;1H\033[2K%s[mtk]%s %s", row, cyan, reset, status
             fflush()
         }
     ' < "$RAW_FIFO" &
@@ -422,7 +425,7 @@ prompt_confirm() {
     ASK_TXT="$2"
     EXPECTED="$3"
     warn "$WARN_TXT"
-    printf '\r\033[2K%s' "$ASK_TXT"
+    printf '\033[%d;1H\033[2K%s' "$((HEADER_ROWS + 1))" "$ASK_TXT"
     IFS= read -r CONFIRM || CONFIRM=""
     [ "$CONFIRM" = "$EXPECTED" ] || die "$(msg cancelled)"
 }
@@ -449,7 +452,7 @@ LK_FOUND=$(find_lk)
 
 if [ -z "$TWRP_FOUND" ] || [ -z "$LK_FOUND" ]; then
     warn "$(msg place_imgs) $COSMIC"
-    printf '\r\033[2K%s ' "$(msg press_enter_imgs)"
+    printf '\033[%d;1H\033[2K%s ' "$((HEADER_ROWS + 1))" "$(msg press_enter_imgs)"
     read -r _ || true
     TWRP_FOUND=$(find_twrp)
     LK_FOUND=$(find_lk)
@@ -550,7 +553,7 @@ run_mtk_step "Unlocking SECCFG" sudo env PYTHONUNBUFFERED=1 python3 "$MTK/mtk.py
 
 warn "$(msg fastboot_guide)"
 if [ -t 0 ]; then
-    printf '\r\033[2K%s' "$(msg fastboot_ready)"
+    printf '\033[%d;1H\033[2K%s' "$((HEADER_ROWS + 1))" "$(msg fastboot_ready)"
     read -r _ || true
 fi
 FB=$(wait_fastboot_forever "$(msg fastboot)")
@@ -568,6 +571,6 @@ run_step "Flashing TWRP" fastboot flash boot_a "$TWRP_IMG"
 
 ok "$(msg done) | Backup: $BACKUP | Log: $LOG"
 if [ -t 0 ]; then
-    printf '\r\033[2K%s ' "$(msg press_enter_exit)"
+    printf '\033[%d;1H\033[2K%s ' "$((HEADER_ROWS + 1))" "$(msg press_enter_exit)"
     read -r _ || true
 fi
