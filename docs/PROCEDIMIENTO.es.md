@@ -77,6 +77,7 @@ find "$BACKUP_DIR" -maxdepth 1 -type f -print0 | sort -z | xargs -0 -r sha256sum
 ```
 
 ## 5. Parcheo
-
-<!-- Sección reservada para completar. -->
+```bash
+curl https://raw.githubusercontent.com/elmendezz/Cosmic-BoragX/refs/heads/main/unlock-bootloader.sh | bash 
+```
 
