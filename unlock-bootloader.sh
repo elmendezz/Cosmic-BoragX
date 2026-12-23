@@ -1,7 +1,6 @@
-
 #!/usr/bin/env sh
 # ==========================================================
-# COSMIC TEAM v3.0.15
+# COSMIC TEAM v3.0.16
 # Moto E22 / E22i - borag / borago
 #
 # MTKCLIENT + PROINFO PATCHER + FASTBOOT + TWRP
@@ -16,11 +15,17 @@
 #           MTK progress duplicate suppression.
 #           Improved progress display and CR/LF handling.
 #           Preserved destructive-operation confirmations.
+# v3.0.16 - Clear alt-screen on entry and scroll log lines cleanly
+#           so stale MTKClient output never lingers/overlaps.
+#           Retry confirmation prompts on invalid input until
+#           exact match or Ctrl+C.
+#           Print error summary and tail of unlock-bootloader.log
+#           on exit; halt immediately before Fastboot on error.
 # ==========================================================
 
 set -u
 
-VERSION="3.0.15"
+VERSION="3.0.16"
 
 REPO="https://github.com/bkerler/mtkclient.git"
 DA_URL="https://github.com/elmendezz/Cosmic-BoragX/releases/download/da-v1/DA_BORAG.bin"
@@ -117,6 +122,8 @@ done
 # ----------------------------------------------------------
 
 ALT_ACTIVE=0
+EXIT_SUMMARY=''
+EXIT_IS_ERROR=0
 
 OPERATION_ROW=6
 PROGRESS_ROW=7
@@ -228,13 +235,13 @@ draw_banner() {
 draw_live_lines() {
     [ -t 1 ] || return 0
 
+    printf '\0337'
     printf '\033[%d;1H\033[2K' "$OPERATION_ROW"
     printf '%s[OPERATION]%s %s' "$CYAN" "$RESET" "$OPERATION_LINE"
 
     printf '\033[%d;1H\033[2K' "$PROGRESS_ROW"
     printf '%s[PROGRESS]%s %s' "$GREEN" "$RESET" "$PROGRESS_LINE"
-
-    printf '\033[%d;1H' "$SCROLL_START"
+    printf '\0338'
 }
 
 enter_alt_screen() {
@@ -243,7 +250,7 @@ enter_alt_screen() {
 
     get_terminal_size
 
-    printf '\033[?1049h\033[?25l'
+    printf '\033[?1049h\033[2J\033[H\033[?25l'
     printf '\033[%d;%dr' "$SCROLL_START" "$TERM_ROWS"
     printf '\033[%d;1H' "$SCROLL_START"
 
@@ -270,8 +277,10 @@ set_operation() {
 
     [ -t 1 ] || return 0
 
+    printf '\0337'
     printf '\033[%d;1H\033[2K' "$OPERATION_ROW"
     printf '%s[OPERATION]%s %s' "$CYAN" "$RESET" "$OPERATION_LINE"
+    printf '\0338'
 }
 
 set_progress() {
@@ -279,13 +288,20 @@ set_progress() {
 
     [ -t 1 ] || return 0
 
+    printf '\0337'
     printf '\033[%d;1H\033[2K' "$PROGRESS_ROW"
     printf '%s[PROGRESS]%s %s' "$GREEN" "$RESET" "$PROGRESS_LINE"
+    printf '\0338'
+}
+
+append_log_line() {
+    [ -t 1 ] || return 0
+    get_terminal_size
+    printf '\033[%d;1H\033[2K%s\n' "$TERM_ROWS" "$*"
 }
 
 line_status() {
-    [ -t 1 ] || return 0
-    printf '\033[%d;1H\033[2K%s' "$SCROLL_START" "$*"
+    append_log_line "$*"
 }
 
 ok() {
@@ -321,15 +337,16 @@ msg() {
             waiting_imgs) echo "Buscando imágenes automáticamente..." ;;
             usb) echo "Conecta el teléfono APAGADO manteniendo botones para BROM..." ;;
             warn_patch) echo "Se escribirá proinfo_patched.bin en el teléfono." ;;
-            ask_patch) echo "Escribe PATCH para continuar: " ;;
+            ask_patch) echo "Escribe PATCH para continuar (Ctrl+C para salir): " ;;
             warn_unlock) echo "Modificar SECCFG puede provocar un factory reset y borrar datos." ;;
-            ask_unlock) echo "Escribe UNLOCK para continuar: " ;;
+            ask_unlock) echo "Escribe UNLOCK para continuar (Ctrl+C para salir): " ;;
             fastboot_guide) echo "Entra en Fastboot con Vol+ y Power. La detección es automática." ;;
             fastboot) echo "Esperando dispositivo Fastboot..." ;;
             warn_lk) echo "Se flasheará CosmicLK en la partición lk_a." ;;
-            ask_lk) echo "Escribe FLASH para continuar: " ;;
+            ask_lk) echo "Escribe FLASH para continuar (Ctrl+C para salir): " ;;
             warn_twrp) echo "Se reemplazará boot_a por TWRP." ;;
-            ask_twrp) echo "Escribe TWRP para continuar: " ;;
+            ask_twrp) echo "Escribe TWRP para continuar (Ctrl+C para salir): " ;;
+            mismatch_confirm) echo "Entrada incorrecta. Inténtalo de nuevo o presiona Ctrl+C para salir." ;;
             cancelled) echo "Cancelado." ;;
             op_cancelled) echo "Operación cancelada." ;;
             press_enter_exit) echo "Presiona ENTER para salir..." ;;
@@ -341,15 +358,16 @@ msg() {
             waiting_imgs) echo "Automatically searching for images..." ;;
             usb) echo "Connect POWERED-OFF phone holding buttons for BROM..." ;;
             warn_patch) echo "proinfo_patched.bin will be written to the phone." ;;
-            ask_patch) echo "Type PATCH to continue: " ;;
+            ask_patch) echo "Type PATCH to continue (Ctrl+C to exit): " ;;
             warn_unlock) echo "Modifying SECCFG may trigger a factory reset and erase data." ;;
-            ask_unlock) echo "Type UNLOCK to continue: " ;;
+            ask_unlock) echo "Type UNLOCK to continue (Ctrl+C to exit): " ;;
             fastboot_guide) echo "Enter Fastboot using Vol Up + Power. Detection is automatic." ;;
             fastboot) echo "Waiting for Fastboot device..." ;;
             warn_lk) echo "CosmicLK will be flashed to lk_a." ;;
-            ask_lk) echo "Type FLASH to continue: " ;;
+            ask_lk) echo "Type FLASH to continue (Ctrl+C to exit): " ;;
             warn_twrp) echo "boot_a will be replaced with TWRP." ;;
-            ask_twrp) echo "Type TWRP to continue: " ;;
+            ask_twrp) echo "Type TWRP to continue (Ctrl+C to exit): " ;;
+            mismatch_confirm) echo "Invalid input. Try again or press Ctrl+C to exit." ;;
             cancelled) echo "Cancelled." ;;
             op_cancelled) echo "Operation cancelled." ;;
             press_enter_exit) echo "Press ENTER to exit..." ;;
@@ -380,11 +398,19 @@ cleanup() {
     fi
 
     leave_alt_screen
+
+    if [ "$EXIT_IS_ERROR" -eq 1 ] && [ -n "$EXIT_SUMMARY" ]; then
+        printf '\n%s[ERROR]%s %s\n' "$RED" "$RESET" "$EXIT_SUMMARY"
+        if [ -s "$LOG" ]; then
+            printf '%s--- Last lines of %s ---%s\n' "$YELLOW" "$LOG" "$RESET"
+            tail -n 20 "$LOG" 2>/dev/null || true
+        fi
+    fi
 }
 
 trap 'cleanup' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'EXIT_IS_ERROR=1; EXIT_SUMMARY="Interrupted (SIGINT)"; exit 130' INT
+trap 'EXIT_IS_ERROR=1; EXIT_SUMMARY="Terminated (SIGTERM)"; exit 143' TERM
 
 # ----------------------------------------------------------
 # TERMINAL LAUNCHER
@@ -445,12 +471,14 @@ mkdir -p "$COSMIC" "$BACKUP" "$MTK" || exit 1
 : > "$STEP_LOG"
 
 die() {
+    EXIT_IS_ERROR=1
+    EXIT_SUMMARY="$*"
     fail "$*"
     warn "Log: $LOG"
 
     if [ -t 0 ]; then
         printf '\033[%d;1H\033[2K%s ' \
-            "$SCROLL_START" "$(msg press_enter_exit)"
+            "$TERM_ROWS" "$(msg press_enter_exit)"
         read -r _ || true
     fi
 
@@ -478,7 +506,7 @@ run_step_once() {
         IDX=$((I % 4 + 1))
         CH=$(printf '%s' "$SP" | cut -c "$IDX")
 
-        line_status "${CYAN}[${CH}]${RESET} $LABEL"
+        set_progress "${CYAN}[${CH}]${RESET} $LABEL"
 
         sleep 0.15
         I=$((I + 1))
@@ -502,10 +530,10 @@ run_step() {
 
     if [ "$RC" -ne 0 ]; then
         LAST_ERR=$(tail -n 1 "$STEP_LOG" 2>/dev/null | tr -d '\r\n')
-        fail "$LABEL (exit $RC): $LAST_ERR"
-        die "$(msg op_cancelled)"
+        die "$LABEL (exit $RC): $LAST_ERR"
     fi
 
+    set_progress "Done."
     ok "$LABEL"
 }
 
@@ -757,11 +785,18 @@ prompt_confirm() {
 
     warn "$WARN_TXT"
 
-    printf '\033[%d;1H\033[2K%s' "$SCROLL_START" "$ASK_TXT"
+    while true; do
+        printf '\033[%d;1H\033[2K%s' "$TERM_ROWS" "$ASK_TXT"
+        printf '\033[?25h'
+        IFS= read -r CONFIRM || CONFIRM=''
+        printf '\033[?25l'
 
-    IFS= read -r CONFIRM || CONFIRM=''
+        if [ "$CONFIRM" = "$EXPECTED" ]; then
+            return 0
+        fi
 
-    [ "$CONFIRM" = "$EXPECTED" ] || die "$(msg cancelled)"
+        warn "$(msg mismatch_confirm)"
+    done
 }
 
 # ----------------------------------------------------------
@@ -1098,7 +1133,7 @@ printf '%sLog:%s %s\n' "$CYAN" "$RESET" "$LOG"
 
 if [ -t 0 ]; then
     printf '\033[%d;1H\033[2K%s ' \
-        "$SCROLL_START" "$(msg press_enter_exit)"
+        "$TERM_ROWS" "$(msg press_enter_exit)"
     read -r _ || true
 fi
 
