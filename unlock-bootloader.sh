@@ -2,6 +2,8 @@
 
 set -eu
 
+SCRIPT_VERSION="1.3.0"
+SCRIPT_URL="https://raw.githubusercontent.com/elmendezz/Cosmic-BoragX/refs/heads/main/unlock-bootloader.sh"
 WORK_DIR="${COSMIC_WORK_DIR:-$HOME/Cosmic}"
 MTK_DIR="${WORK_DIR}/mtkclient"
 BACKUP_DIR="${WORK_DIR}/backup"
@@ -17,27 +19,32 @@ esac
 
 msg() {
     key="$1"
+    shift || true
     if [ "$UI_LANG" = "es" ]; then
         case "$key" in
-            banner)          printf '%s\n' "=== Cosmic Team | Desbloqueo Bootloader Moto E22 / E22i (borag / borago) ===" ;;
+            banner)          printf '%s\n' "=== Cosmic Team | Desbloqueo Bootloader Moto E22 / E22i (borag / borago) [v%s] ===" "$1" ;;
+            ver_check)       printf '%s\n' "[*] Versión local: v%s | Comprobando GitHub..." "$1" ;;
+            ver_update)      printf '%s\n' "[!] Nueva versión detectada en GitHub (hash %s). Descargando..." "$1" ;;
+            ver_same)        printf '%s\n' "[OK] Estás en la última versión de GitHub." ;;
+            ver_skip)        printf '%s\n' "[!] No se pudo comprobar la versión remota; continuando." ;;
             warn_reset)      printf '%s\n' "[AVISO] Desbloquear el bootloader hará factory reset y borrará tus datos." ;;
             deps_start)      printf '%s\n' "[*] Instalando dependencias de apt..." ;;
             async_dl)        printf '%s\n' "[*] Descargando mtkclient, DA_BORAG.bin y patch-proinfo.py de forma asíncrona..." ;;
             dl_wait)         printf '%s\n' "[*] Esperando a que terminen las descargas en segundo plano..." ;;
-            dl_fail)         printf '%s\n' "[ERROR] Falló una o más descargas asíncronas (mtk=%s, da=%s, patch=%s)." ;;
+            dl_fail)         printf '%s\n' "[ERROR] Falló una o más descargas asíncronas (mtk=%s, da=%s, patch=%s)." "$1" "$2" "$3" ;;
             udev_setup)      printf '%s\n' "[*] Copiando y recargando reglas udev USB..." ;;
             plug_brom_now)   printf '%s\n' "[!] Conecta el teléfono APAGADO AHORA (sin botones, BROM activo)..." ;;
             step_backup)     printf '%s\n' "[1/4] Respaldando particiones críticas (proinfo, boot_a/b, vbmeta, seccfg, preloader)..." ;;
-            mtk_fail)        printf '%s\n' "[ERROR] mtk.py falló (código %s). Revisa conexión USB / BROM." ;;
+            mtk_fail)        printf '%s\n' "[ERROR] mtk.py falló (código %s). Revisa conexión USB / BROM." "$1" ;;
             patch_pause)     printf '%s\n' "[!] Verifica que el backup terminó y presiona ENTER para continuar el parcheo..." ;;
-            missing_backup)  printf '%s\n' "[ERROR] No se encontró proinfo.bin en %s. Conecta el teléfono y repite el backup." ;;
+            missing_backup)  printf '%s\n' "[ERROR] No se encontró proinfo.bin en %s. Conecta el teléfono y repite el backup." "$1" ;;
             step_patch)      printf '%s\n' "[2/4] Ejecutando patch-proinfo.py..." ;;
             step_flash_pro)  printf '%s\n' "[3/4] Flasheando proinfo_patched.bin..." ;;
             step_unlock_sec) printf '%s\n' "[4/4] Desbloqueando seccfg..." ;;
             missing_pro)     printf '%s\n' "[ERROR] No se encontró proinfo_patched.bin tras ejecutar patch-proinfo.py." ;;
-            fastboot_check)  printf '%s\n' "[!] ¿Ya colocaste CosmicLK.img y twrp-cosmicteam.img en %s?" ;;
+            fastboot_check)  printf '%s\n' "[!] ¿Ya colocaste CosmicLK.img y twrp-cosmicteam.img en %s?" "$1" ;;
             fastboot_hint)   printf '%s\n' "    Pon el teléfono en Fastboot conectado por USB y presiona ENTER para continuar..." ;;
-            missing_img)     printf '%s\n' "[ERROR] Aún no colocaste %s en %s." ;;
+            missing_img)     printf '%s\n' "[ERROR] Aún no colocaste %s en %s." "$1" "$2" ;;
             flash_lk)        printf '%s\n' "[Fastboot 1/2] Flasheando CosmicLK.img en lk_a..." ;;
             reboot_bl)       printf '%s\n' "[Fastboot] Reiniciando a bootloader..." ;;
             flash_twrp)      printf '%s\n' "[Fastboot 2/2] Flasheando twrp-cosmicteam.img en boot_a..." ;;
@@ -45,31 +52,84 @@ msg() {
         esac
     else
         case "$key" in
-            banner)          printf '%s\n' "=== Cosmic Team | Moto E22 / E22i (borag / borago) Bootloader Unlock ===" ;;
+            banner)          printf '%s\n' "=== Cosmic Team | Moto E22 / E22i (borag / borago) Bootloader Unlock [v%s] ===" "$1" ;;
+            ver_check)       printf '%s\n' "[*] Local version: v%s | Checking GitHub..." "$1" ;;
+            ver_update)      printf '%s\n' "[!] New GitHub version detected (hash %s). Downloading..." "$1" ;;
+            ver_same)        printf '%s\n' "[OK] Already on the latest GitHub version." ;;
+            ver_skip)        printf '%s\n' "[!] Could not verify remote version; continuing." ;;
             warn_reset)      printf '%s\n' "[WARNING] Unlocking the bootloader WILL factory reset and wipe your data." ;;
             deps_start)      printf '%s\n' "[*] Installing apt dependencies..." ;;
             async_dl)        printf '%s\n' "[*] Downloading mtkclient, DA_BORAG.bin, and patch-proinfo.py asynchronously..." ;;
             dl_wait)         printf '%s\n' "[*] Waiting for background downloads to finish..." ;;
-            dl_fail)         printf '%s\n' "[ERROR] One or more asynchronous downloads failed (mtk=%s, da=%s, patch=%s)." ;;
+            dl_fail)         printf '%s\n' "[ERROR] One or more asynchronous downloads failed (mtk=%s, da=%s, patch=%s)." "$1" "$2" "$3" ;;
             udev_setup)      printf '%s\n' "[*] Copying and reloading USB udev rules..." ;;
             plug_brom_now)   printf '%s\n' "[!] Plug in the POWERED-OFF phone NOW (no buttons, BROM is running)..." ;;
             step_backup)     printf '%s\n' "[1/4] Backing up critical partitions (proinfo, boot_a/b, vbmeta, seccfg, preloader)..." ;;
-            mtk_fail)        printf '%s\n' "[ERROR] mtk.py failed (exit code %s). Check USB / BROM connection." ;;
+            mtk_fail)        printf '%s\n' "[ERROR] mtk.py failed (exit code %s). Check USB / BROM connection." "$1" ;;
             patch_pause)     printf '%s\n' "[!] Confirm the backup finished, then press ENTER to continue patching..." ;;
-            missing_backup)  printf '%s\n' "[ERROR] proinfo.bin not found in %s. Connect the phone and run backup again." ;;
+            missing_backup)  printf '%s\n' "[ERROR] proinfo.bin not found in %s. Connect the phone and run backup again." "$1" ;;
             step_patch)      printf '%s\n' "[2/4] Running patch-proinfo.py..." ;;
             step_flash_pro)  printf '%s\n' "[3/4] Flashing proinfo_patched.bin..." ;;
             step_unlock_sec) printf '%s\n' "[4/4] Unlocking seccfg..." ;;
             missing_pro)     printf '%s\n' "[ERROR] proinfo_patched.bin was not generated by patch-proinfo.py." ;;
-            fastboot_check)  printf '%s\n' "[!] Have you already placed CosmicLK.img and twrp-cosmicteam.img in %s?" ;;
+            fastboot_check)  printf '%s\n' "[!] Have you already placed CosmicLK.img and twrp-cosmicteam.img in %s?" "$1" ;;
             fastboot_hint)   printf '%s\n' "    Boot phone into Fastboot with USB connected, then press ENTER to continue..." ;;
-            missing_img)     printf '%s\n' "[ERROR] You have not placed %s in %s yet." ;;
+            missing_img)     printf '%s\n' "[ERROR] You have not placed %s in %s yet." "$1" "$2" ;;
             flash_lk)        printf '%s\n' "[Fastboot 1/2] Flashing CosmicLK.img to lk_a..." ;;
             reboot_bl)       printf '%s\n' "[Fastboot] Rebooting to bootloader..." ;;
             flash_twrp)      printf '%s\n' "[Fastboot 2/2] Flashing twrp-cosmicteam.img to boot_a..." ;;
             done)            printf '%s\n' "[OK] Done. IMEI preserved and silent relock prevented." ;;
         esac
     fi
+}
+
+SELF_PATH="$0"
+if [ "${COSMIC_IN_NEW_TERM:-0}" != "1" ] && [ -f "$SELF_PATH" ]; then
+    LAUNCH_CMD="clear && COSMIC_IN_NEW_TERM=1 sh \"$SELF_PATH\"; exec sh"
+    if command -v gnome-terminal >/dev/null 2>&1; then
+        gnome-terminal -- sh -c "$LAUNCH_CMD" >/dev/null 2>&1 &
+        exit 0
+    elif command -v xfce4-terminal >/dev/null 2>&1; then
+        xfce4-terminal -e "sh -c '$LAUNCH_CMD'" >/dev/null 2>&1 &
+        exit 0
+    elif command -v mate-terminal >/dev/null 2>&1; then
+        mate-terminal -- sh -c "$LAUNCH_CMD" >/dev/null 2>&1 &
+        exit 0
+    elif command -v konsole >/dev/null 2>&1; then
+        konsole -e sh -c "$LAUNCH_CMD" >/dev/null 2>&1 &
+        exit 0
+    elif command -v xterm >/dev/null 2>&1; then
+        xterm -e sh -c "$LAUNCH_CMD" >/dev/null 2>&1 &
+        exit 0
+    fi
+fi
+
+clear 2>/dev/null || true
+
+check_github_update() {
+    msg ver_check "$SCRIPT_VERSION"
+    if ! command -v curl >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then
+        msg ver_skip
+        return 0
+    fi
+    TMP_REMOTE="$(mktemp)"
+    if curl -fsSL --connect-timeout 8 --max-time 20 "$SCRIPT_URL" -o "$TMP_REMOTE" 2>/dev/null; then
+        LOCAL_HASH="$(sha256sum "$SELF_PATH" 2>/dev/null | awk '{print $1}')"
+        REMOTE_HASH="$(sha256sum "$TMP_REMOTE" 2>/dev/null | awk '{print $1}')"
+        SHORT_HASH="$(printf '%s' "$REMOTE_HASH" | cut -c1-8)"
+        if [ -n "$LOCAL_HASH" ] && [ -n "$REMOTE_HASH" ] && [ "$LOCAL_HASH" != "$REMOTE_HASH" ]; then
+            msg ver_update "$SHORT_HASH"
+            cp -f "$TMP_REMOTE" "$SELF_PATH"
+            chmod +x "$SELF_PATH"
+            rm -f "$TMP_REMOTE"
+            exec env COSMIC_IN_NEW_TERM=1 sh "$SELF_PATH"
+        else
+            msg ver_same
+        fi
+    else
+        msg ver_skip
+    fi
+    rm -f "$TMP_REMOTE"
 }
 
 stream_progress_only() {
@@ -141,7 +201,8 @@ run_mtk_live() {
     fi
 }
 
-msg banner
+msg banner "$SCRIPT_VERSION"
+check_github_update
 msg warn_reset
 
 mkdir -p "$WORK_DIR" "$BACKUP_DIR"
