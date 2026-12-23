@@ -25,6 +25,7 @@ msg() {
             async_dl)        printf '%s\n' "[*] Descargando mtkclient, DA_BORAG.bin y patch-proinfo.py de forma asíncrona..." ;;
             dl_wait)         printf '%s\n' "[*] Esperando a que terminen las descargas en segundo plano..." ;;
             dl_fail)         printf '%s\n' "[ERROR] Falló una o más descargas asíncronas (mtk=%s, da=%s, patch=%s)." ;;
+            udev_setup)      printf '%s\n' "[*] Copiando y recargando reglas udev USB..." ;;
             plug_brom_now)   printf '%s\n' "[!] Conecta el teléfono APAGADO AHORA (sin botones, BROM activo)..." ;;
             step_backup)     printf '%s\n' "[1/4] Respaldando particiones críticas (proinfo, boot_a/b, vbmeta, seccfg, preloader)..." ;;
             mtk_fail)        printf '%s\n' "[ERROR] mtk.py falló (código %s). Revisa conexión USB / BROM." ;;
@@ -50,6 +51,7 @@ msg() {
             async_dl)        printf '%s\n' "[*] Downloading mtkclient, DA_BORAG.bin, and patch-proinfo.py asynchronously..." ;;
             dl_wait)         printf '%s\n' "[*] Waiting for background downloads to finish..." ;;
             dl_fail)         printf '%s\n' "[ERROR] One or more asynchronous downloads failed (mtk=%s, da=%s, patch=%s)." ;;
+            udev_setup)      printf '%s\n' "[*] Copying and reloading USB udev rules..." ;;
             plug_brom_now)   printf '%s\n' "[!] Plug in the POWERED-OFF phone NOW (no buttons, BROM is running)..." ;;
             step_backup)     printf '%s\n' "[1/4] Backing up critical partitions (proinfo, boot_a/b, vbmeta, seccfg, preloader)..." ;;
             mtk_fail)        printf '%s\n' "[ERROR] mtk.py failed (exit code %s). Check USB / BROM connection." ;;
@@ -85,6 +87,21 @@ stream_progress_only() {
         }
         END { printf "\n" }
     '
+}
+
+install_usb_udev_rules() {
+    msg udev_setup
+    if [ -d "${MTK_DIR}/mtkclient/Setup/Linux" ]; then
+        sudo cp -f "${MTK_DIR}/mtkclient/Setup/Linux/"*.rules /etc/udev/rules.d/ 2>/dev/null || true
+    fi
+    sudo tee /etc/udev/rules.d/51-mtk-fastboot.rules >/dev/null <<'EOF'
+SUBSYSTEM=="usb", ATTR{idVendor}=="0e8d", MODE="0666", GROUP="plugdev"
+SUBSYSTEM=="usb", ATTR{idVendor}=="22b8", MODE="0666", GROUP="plugdev"
+SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", MODE="0666", GROUP="plugdev"
+EOF
+    sudo chmod 644 /etc/udev/rules.d/*.rules 2>/dev/null || true
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger --subsystem-match=usb --action=add
 }
 
 MTK_RC_FILE="$(mktemp)"
@@ -134,7 +151,7 @@ sudo sed -i '/^deb cdrom:/s/^/#/' /etc/apt/sources.list /etc/apt/sources.list.d/
 sudo sed -i '/^URIs: cdrom:/s/^/#/' /etc/apt/sources.list.d/*.sources 2>/dev/null || true
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    git python3 python3-pip python3-usb curl android-tools-fastboot libusb-1.0-0-dev
+    git python3 python3-pip python3-usb curl android-tools-fastboot libusb-1.0-0-dev udev
 
 msg async_dl
 export GIT_TERMINAL_PROMPT=0
@@ -172,6 +189,8 @@ fi
 mv -f "${WORK_DIR}/DA_BORAG.bin.part" "${MTK_DIR}/DA_BORAG.bin"
 mv -f "${WORK_DIR}/patch-proinfo.py.part" "${WORK_DIR}/patch-proinfo.py"
 chmod +x "${WORK_DIR}/patch-proinfo.py"
+
+install_usb_udev_rules
 
 msg step_backup
 run_mtk_live rl proinfo,boot_a,boot_b,vbmeta,vbmeta_vendor,seccfg,preloader \
