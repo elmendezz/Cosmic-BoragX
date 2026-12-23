@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # ==========================================================
-# COSMIC TEAM v3.0.5
+# COSMIC TEAM v3.0.6
 # Moto E22 / E22i - borag / borago
 # Integrated MTKClient + PROINFO patcher
 #
 # Changelog:
 # v3.0.0 - Base working single-shot 14-partition MTKClient backup flow.
-# v3.0.5 - Restored single-shot backup from v3.0.0, added handshake-drop
-#          re-detection and retry in run_step without touching mtkclient,
-#          localized PROINFO easter egg (EN/ES), added post-seccfg Fastboot
-#          guide, and removed Fastboot timeouts with random EN/ES jokes.
+# v3.0.5 - Restored single-shot backup, added handshake retry, localized
+#          PROINFO easter egg, Fastboot guide, and joke loop.
+# v3.0.6 - Switched MTKClient calls to plain sudo python3 mtk.py ...
+#          --loader=... with no extra flags, keeping handshake re-detect
+#          retry around the command.
 # ==========================================================
 
 set -u
 
-VERSION="3.0.5"
+VERSION="3.0.6"
 REPO="https://github.com/bkerler/mtkclient.git"
 DA_URL="https://github.com/elmendezz/Cosmic-BoragX/releases/download/da-v1/DA_BORAG.bin"
 
@@ -53,7 +54,7 @@ fi
 
 usage() {
     cat <<'EOF'
-COSMIC TEAM v3.0.5
+COSMIC TEAM v3.0.6
 
 Usage:
   ./unlock-bootloader.sh [-verbose] [-lang=es|en]
@@ -595,7 +596,7 @@ FILES="$BACKUP/boot_a.bin,$BACKUP/boot_b.bin,$BACKUP/vbmeta_a.bin,$BACKUP/vbmeta
 wait_mtk
 
 run_mtk_step "Backing up 14 partitions" \
-    python3 "$MTK/mtk.py" r "$PARTITIONS" "$FILES" \
+    sudo python3 "$MTK/mtk.py" r "$PARTITIONS" "$FILES" \
     --loader="$MTK/DA_BORAG.bin"
 
 # Validate backups.
@@ -700,7 +701,7 @@ wait_mtk
 msg write
 
 run_mtk_step "Writing PROINFO" \
-    python3 "$MTK/mtk.py" w proinfo \
+    sudo python3 "$MTK/mtk.py" w proinfo \
     "$MTK/proinfo_patched.bin" \
     --loader="$MTK/DA_BORAG.bin"
 
@@ -719,7 +720,7 @@ wait_mtk
 msg unlock
 
 run_mtk_step "Unlocking SECCFG" \
-    python3 "$MTK/mtk.py" da seccfg unlock \
+    sudo python3 "$MTK/mtk.py" da seccfg unlock \
     --loader="$MTK/DA_BORAG.bin"
 
 # ----------------------------------------------------------
