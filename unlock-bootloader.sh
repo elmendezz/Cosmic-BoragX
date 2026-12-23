@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # ==========================================================
-# COSMIC TEAM v3.0.9
+# COSMIC TEAM v3.0.10
 # Moto E22 / E22i - borag / borago
 # Integrated MTKClient + PROINFO patcher
 #
 # Changelog:
 # v3.0.0 - Base single-shot 14-partition MTKClient backup flow.
 # v3.0.8 - Removed awk -u, restored single-shot mtk.py r backup.
-# v3.0.9 - Full EN/ES localization across prompts, confirms, warnings,
-#          and exit messages; single-line in-place live MTKClient status
-#          filter (no terminal scroll) across backup, write, and unlock.
+# v3.0.9 - Full EN/ES localization and single-line MTKClient filter.
+# v3.0.10 - True single-line in-place rendering for backup, write,
+#           and unlock (no usb_state_monitor cursor collisions, compact
+#           sector dump labels, and trailing newline only on completion).
 # ==========================================================
 
 set -u
 
-VERSION="3.0.9"
+VERSION="3.0.10"
 REPO="https://github.com/bkerler/mtkclient.git"
 DA_URL="https://github.com/elmendezz/Cosmic-BoragX/releases/download/da-v1/DA_BORAG.bin"
 
@@ -53,7 +54,7 @@ fi
 
 usage() {
     cat <<'EOF'
-COSMIC TEAM v3.0.9
+COSMIC TEAM v3.0.10
 
 Usage:
   ./unlock-bootloader.sh [-verbose] [-lang=es|en]
@@ -110,7 +111,7 @@ msg() {
             mtk) echo "Preparando mtkclient..." ;;
             da) echo "Descargando DA..." ;;
             usb) echo "Conecta el teléfono APAGADO manteniendo botones para BROM (mtkclient ya está escuchando)..." ;;
-            detect) echo "Monitoreando USB y salida de mtkclient en vivo..." ;;
+            detect) echo "Salida de mtkclient en vivo (1 línea)..." ;;
             backup) echo "Respaldando 14 particiones..." ;;
             patch) echo "Parcheando proinfo..." ;;
             warn_patch) echo "Se escribirá proinfo_patched.bin en el teléfono." ;;
@@ -148,7 +149,7 @@ msg() {
             mtk) echo "Preparing mtkclient..." ;;
             da) echo "Downloading DA..." ;;
             usb) echo "Connect the POWERED-OFF phone holding buttons for BROM (mtkclient is already listening)..." ;;
-            detect) echo "Monitoring USB and live mtkclient output..." ;;
+            detect) echo "Live single-line mtkclient output..." ;;
             backup) echo "Backing up 14 partitions..." ;;
             patch) echo "Patching proinfo..." ;;
             warn_patch) echo "proinfo_patched.bin will be written to the phone." ;;
@@ -276,37 +277,6 @@ die() {
 }
 
 # ----------------------------------------------------------
-# USB State Monitor (single-line status updates)
-# ----------------------------------------------------------
-
-usb_state_monitor() {
-    LAST_STATE=""
-    while true; do
-        LSUSB_OUT="$(lsusb 2>/dev/null || true)"
-        STATE=""
-        if printf '%s\n' "$LSUSB_OUT" | grep -qi '0e8d:0003'; then
-            STATE="BROM (0e8d:0003)"
-        elif printf '%s\n' "$LSUSB_OUT" | grep -qi '0e8d:2000'; then
-            if [ "$LANGUAGE" = es ]; then
-                STATE="PRELOADER (0e8d:2000 - no es BROM)"
-            else
-                STATE="PRELOADER (0e8d:2000 - not BROM)"
-            fi
-        fi
-
-        if [ -n "$STATE" ] && [ "$STATE" != "$LAST_STATE" ]; then
-            if [ "$LANGUAGE" = es ]; then
-                printf '\r\033[K%s[USB]%s %s' "$YELLOW" "$RESET" "$STATE"
-            else
-                printf '\r\033[K%s[USB]%s %s' "$YELLOW" "$RESET" "$STATE"
-            fi
-            LAST_STATE="$STATE"
-        fi
-        sleep 0.5
-    done
-}
-
-# ----------------------------------------------------------
 # Quiet / verbose live command runner
 # ----------------------------------------------------------
 
@@ -374,10 +344,16 @@ run_step() {
     ok "$LABEL"
 }
 
-# Updates a single line in place without scrolling the terminal.
+# Strictly single-line in-place status renderer (no cursor fights).
 run_filtered_mtk() {
+    RAW_FIFO="$(mktemp -u /tmp/cosmic_mtk.XXXXXX)"
+    mkfifo "$RAW_FIFO"
+
+    tee -a "$STEP_LOG" < "$RAW_FIFO" >/dev/null &
+    TEE_PID=$!
+
     if command -v stdbuf >/dev/null 2>&1; then
-        "$@" 2>&1 | stdbuf -oL awk -v cyan="$CYAN" -v yellow="$YELLOW" -v red="$RED" -v reset="$RESET" '
+        stdbuf -oL awk -v cyan="$CYAN" -v yellow="$YELLOW" -v reset="$RESET" '
             function trim(s) {
                 gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
                 return s
@@ -385,29 +361,57 @@ run_filtered_mtk() {
             {
                 line = trim($0)
                 if (line == "") next
-                low = tolower(line)
-                if (low ~ /error|disconnect|libusb|timeout|failed|mismatch/) {
-                    printf "\r\033[K%s[mtk!]%s %s\n", red, reset, substr(line, 1, 95)
-                    fflush()
-                } else if (low ~ /port|brom|preloader|handshake|da|status|progress|wrote|read|dumped|partitions|done/) {
-                    printf "\r\033[K%s[mtk]%s %s", cyan, reset, substr(line, 1, 95)
-                    fflush()
+
+                if (match(line, /as [^[:space:]]+\/([^\/[:space:]]+)$/, m)) {
+                    status = "Dumped " m[1]
+                } else if (match(line, /Dumping partition "([^"]+)"/, m)) {
+                    status = "Dumping " m[1]
+                } else if (line ~ /DA hash mismatch/) {
+                    status = "DA hash mismatch (retrying/continuing)"
+                } else if (line ~ /Error on boot to send_data/) {
+                    status = "Boot send_data warning"
+                } else if (line ~ /Waiting for PreLoader VCOM/) {
+                    status = "Waiting for PreLoader/BROM VCOM..."
+                } else if (line ~ /SOC_ID:/) {
+                    status = "Handshake SOC_ID detected"
+                } else if (line ~ /Handling da commands/) {
+                    status = "DA stage 2 active"
+                } else if (line ~ /All partitions were dumped/) {
+                    status = "All partitions dumped"
+                } else {
+                    low = tolower(line)
+                    if (low !~ /port|brom|preloader|handshake|da|status|progress|wrote|read|dumped|partitions|done|error|disconnect|usb|libusb|timeout|failed/)
+                        next
+                    status = line
                 }
+
+                gsub(/[[:cntrl:]]/, " ", status)
+                if (length(status) > 72) status = substr(status, 1, 69) "..."
+                printf "\r\033[K%s[mtk]%s %s", cyan, reset, status
+                fflush()
             }
             END {
                 printf "\r\033[K"
                 fflush()
             }
-        ' | tee -a "$STEP_LOG"
-        return "${PIPESTATUS[0]}"
+        ' < "$RAW_FIFO"
+        AWK_RC=$?
+    else
+        cat < "$RAW_FIFO"
+        AWK_RC=$?
     fi
 
-    "$@" 2>&1 | tee -a "$STEP_LOG"
-    return "${PIPESTATUS[0]}"
+    "$@" >"$RAW_FIFO" 2>&1
+    CMD_RC=$?
+
+    wait "$TEE_PID" 2>/dev/null || true
+    rm -f "$RAW_FIFO"
+
+    [ "$CMD_RC" -ne 0 ] && return "$CMD_RC"
+    return "$AWK_RC"
 }
 
-# Starts mtkclient first and keeps monitoring USB state in parallel.
-# Retries automatically if handshake/connection drops before completion.
+# Starts mtkclient first and retries automatically if handshake drops.
 run_mtk_step() {
     LABEL="$1"
     shift
@@ -419,9 +423,6 @@ run_mtk_step() {
     while true; do
         : > "$STEP_LOG"
 
-        usb_state_monitor &
-        MON_PID=$!
-
         if [ "$VERBOSE" -eq 1 ]; then
             "$@" 2>&1 | tee -a "$STEP_LOG"
             RC=${PIPESTATUS[0]}
@@ -429,10 +430,6 @@ run_mtk_step() {
             run_filtered_mtk "$@"
             RC=$?
         fi
-
-        kill "$MON_PID" 2>/dev/null || true
-        wait "$MON_PID" 2>/dev/null || true
-        printf '\r\033[K'
 
         cat "$STEP_LOG" >> "$LOG"
 
