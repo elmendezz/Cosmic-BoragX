@@ -10,7 +10,8 @@
 # v3.0.7 - Separated Preloader (0e8d:2000) vs BROM (0e8d:0003) USB monitor,
 #          started mtkclient before device connection, switched backup to
 #          rl directory output with per-partition verification, kept
-#          -verbose and -lang=es/en localization.
+#          -verbose and -lang=es/en localization, and replaced awk -u with
+#          stdbuf -oL + PYTHONUNBUFFERED=1.
 # ==========================================================
 
 set -u
@@ -335,6 +336,22 @@ run_step() {
     ok "$LABEL"
 }
 
+run_filtered_mtk() {
+    if command -v stdbuf >/dev/null 2>&1; then
+        "$@" 2>&1 | stdbuf -oL awk '
+            BEGIN { IGNORECASE = 1 }
+            /port|brom|preloader|handshake|da|status|progress|error|disconnect|usb|libusb|timeout|failed|done|wrote|read|partitions/ {
+                print "[mtk] " $0
+                fflush()
+            }
+        ' | tee -a "$STEP_LOG"
+        return "${PIPESTATUS[0]}"
+    fi
+
+    "$@" 2>&1 | tee -a "$STEP_LOG"
+    return "${PIPESTATUS[0]}"
+}
+
 # Starts mtkclient first and keeps monitoring USB state in parallel.
 # Retries automatically if handshake/connection drops before completion.
 run_mtk_step() {
@@ -355,14 +372,8 @@ run_mtk_step() {
             "$@" 2>&1 | tee -a "$STEP_LOG"
             RC=${PIPESTATUS[0]}
         else
-            "$@" 2>&1 | awk -u '
-                BEGIN { IGNORECASE = 1 }
-                /port|brom|preloader|handshake|da|status|progress|error|disconnect|usb|libusb|timeout|failed|done|wrote|read|partitions/ {
-                    print "[mtk] " $0
-                    fflush()
-                }
-            ' | tee -a "$STEP_LOG"
-            RC=${PIPESTATUS[0]}
+            run_filtered_mtk "$@"
+            RC=$?
         fi
 
         kill "$MON_PID" 2>/dev/null || true
@@ -542,7 +553,8 @@ run_step "APT dependencies" sudo apt-get install -y -qq \
     libusb-1.0-0 \
     libusb-1.0-0-dev \
     udev \
-    usbutils
+    usbutils \
+    coreutils
 
 # ----------------------------------------------------------
 # MTKCLIENT
@@ -609,7 +621,7 @@ RL_DIR="$BACKUP/.rl_out"
 mkdir -p "$RL_DIR"
 
 run_mtk_step "Backing up 14 partitions" \
-    sudo python3 "$MTK/mtk.py" rl "$PARTITIONS" "$RL_DIR" \
+    sudo env PYTHONUNBUFFERED=1 python3 "$MTK/mtk.py" rl "$PARTITIONS" "$RL_DIR" \
     --loader="$MTK/DA_BORAG.bin"
 
 # Normalize dumped partition files into $BACKUP/<part>.bin and validate.
@@ -620,7 +632,7 @@ for NAME in \
     vbmeta_vendor_a vbmeta_vendor_b \
     nvdata nvcfg seccfg proinfo nvram logo
 do
-    SRC_CANDIDATE="$(find "$RL_DIR" -maxdepth 2 -type f -iname "${NAME}.bin" -o -iname "${NAME}.img" -o -iname "${NAME}" 2>/dev/null | head -n 1)"
+    SRC_CANDIDATE="$(find "$RL_DIR" -maxdepth 2 -type f \( -iname "${NAME}.bin" -o -iname "${NAME}.img" -o -iname "${NAME}" \) 2>/dev/null | head -n 1)"
     if [ -n "$SRC_CANDIDATE" ] && [ -s "$SRC_CANDIDATE" ]; then
         cp -f "$SRC_CANDIDATE" "$BACKUP/$NAME.bin"
     fi
@@ -715,7 +727,7 @@ read -r -p "Escribe PATCH para continuar: " CONFIRM
 msg write
 
 run_mtk_step "Writing PROINFO" \
-    sudo python3 "$MTK/mtk.py" w proinfo \
+    sudo env PYTHONUNBUFFERED=1 python3 "$MTK/mtk.py" w proinfo \
     "$MTK/proinfo_patched.bin" \
     --loader="$MTK/DA_BORAG.bin"
 
@@ -732,7 +744,7 @@ read -r -p "Escribe UNLOCK para continuar: " CONFIRM
 msg unlock
 
 run_mtk_step "Unlocking SECCFG" \
-    sudo python3 "$MTK/mtk.py" da seccfg unlock \
+    sudo env PYTHONUNBUFFERED=1 python3 "$MTK/mtk.py" da seccfg unlock \
     --loader="$MTK/DA_BORAG.bin"
 
 # ----------------------------------------------------------
