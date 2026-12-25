@@ -1,4 +1,4 @@
-#!/usr/bin/env sh
+#!/bin/bash
 # ==========================================================
 # COSMIC TEAM v3.0.17
 # Moto E22 / E22i - borag / borago
