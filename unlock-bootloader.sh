@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # ==========================================================
 # COSMIC TEAM v3.0.18
 # Moto E22 / E22i - borag / borago
@@ -206,10 +206,9 @@ trap 'EXIT_IS_ERROR=1; EXIT_SUMMARY="Interrupted (SIGINT)"; exit 130' INT
 trap 'EXIT_IS_ERROR=1; EXIT_SUMMARY="Terminated (SIGTERM)"; exit 143' TERM
 
 # ---------------------------- Terminal launcher ------------
-# Critical fix: if launched from an existing terminal, stay in it.
-# If launched without a TTY (for example from a file manager), open
-# a terminal that runs THIS script with Bash and waits after exit.
-SELF=$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || printf '%s' "$0")
+# Use the absolute script path and its direct /bin/bash shebang.
+# Do not assume that the word "bash" is the script filename.
+SELF=$(readlink -f -- "$0" 2>/dev/null || realpath -- "$0" 2>/dev/null || printf '%s' "$0")
 launch_terminal() {
     [[ ${COSMIC_IN_NEW_TERM:-0} == 1 ]] && return 1
     [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] || return 1
@@ -218,11 +217,35 @@ launch_terminal() {
         command -v "$bin" >/dev/null 2>&1 || continue
         case "$bin" in
             gnome-terminal)
-                gnome-terminal --title="Cosmic Team" -- bash -c 'COSMIC_IN_NEW_TERM=1 bash "$1" "${@:2}"; rc=$?; echo; echo "COSMIC TEAM exit code: $rc"; read -r -p "Press ENTER to close..."' _ "$SELF" "$@" >/dev/null 2>&1 & ;;
+                gnome-terminal --title="Cosmic Team" -- bash -c '
+                    script=$1; shift
+                    COSMIC_IN_NEW_TERM=1 "$script" "$@"
+                    rc=$?
+                    echo
+                    echo "COSMIC TEAM exit code: $rc"
+                    read -r -p "Press ENTER to close..."
+                    exit "$rc"
+                ' cosmic-launcher "$SELF" "$@" >/dev/null 2>&1 & ;;
             xfce4-terminal)
-                xfce4-terminal --hold --execute bash -c 'COSMIC_IN_NEW_TERM=1 bash "$1" "${@:2}"; rc=$?; echo; echo "COSMIC TEAM exit code: $rc"; read -r -p "Press ENTER to close..."' _ "$SELF" "$@" >/dev/null 2>&1 & ;;
+                xfce4-terminal --hold --execute bash -c '
+                    script=$1; shift
+                    COSMIC_IN_NEW_TERM=1 "$script" "$@"
+                    rc=$?
+                    echo
+                    echo "COSMIC TEAM exit code: $rc"
+                    read -r -p "Press ENTER to close..."
+                    exit "$rc"
+                ' cosmic-launcher "$SELF" "$@" >/dev/null 2>&1 & ;;
             *)
-                "$bin" -e bash -c 'COSMIC_IN_NEW_TERM=1 bash "$1" "${@:2}"; rc=$?; echo; echo "COSMIC TEAM exit code: $rc"; read -r -p "Press ENTER to close..."' _ "$SELF" "$@" >/dev/null 2>&1 & ;;
+                "$bin" -e bash -c '
+                    script=$1; shift
+                    COSMIC_IN_NEW_TERM=1 "$script" "$@"
+                    rc=$?
+                    echo
+                    echo "COSMIC TEAM exit code: $rc"
+                    read -r -p "Press ENTER to close..."
+                    exit "$rc"
+                ' cosmic-launcher "$SELF" "$@" >/dev/null 2>&1 & ;;
         esac
         return 0
     done
@@ -230,7 +253,8 @@ launch_terminal() {
 }
 if [[ ${COSMIC_IN_NEW_TERM:-0} != 1 ]] && { [[ ! -t 0 ]] || [[ ! -t 1 ]]; }; then
     if launch_terminal "$@"; then exit 0; fi
-    echo "ERROR: No interactive terminal is available. Run: bash \"$SELF\" $*" >&2
+    echo "ERROR: No interactive terminal is available." >&2
+    echo "Run: /bin/bash \"$SELF\" $*" >&2
     exit 1
 fi
 
